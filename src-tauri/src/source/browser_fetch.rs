@@ -2902,6 +2902,8 @@ async fn run_full_page_warmup(
         merge_seed_and_explicit_cookies(&plan.seed_cookies, &plan.explicit_cookies)
     };
     let nav_timeout = Duration::from_millis(plan.timeout_ms).min(Duration::from_secs(12));
+    let trace = crate::playback_log::enabled();
+    let navigation_started = trace.then(Instant::now);
     let nav_res = driver_navigate(
         &req.source_id,
         plan.target_url.as_str(),
@@ -2914,6 +2916,7 @@ async fn run_full_page_warmup(
         &req.cancel_notify,
     )
     .await?;
+    let navigation_ms = navigation_started.map(|at| at.elapsed().as_millis() as u64);
     state.seeded_origins.insert(origin_key);
     let before_seq = nav_res.load_seq;
 
@@ -2934,9 +2937,11 @@ async fn run_full_page_warmup(
         .filter(|s| !s.trim().is_empty())
         .map(|_| start);
     let mut poll_idx = 0usize;
+    let mut first_readable_ms = None;
+    let mut first_normal_document_ms = None;
     const FULL_POLL_MS: [u64; 3] = [150, 250, 400];
 
-    let (final_eval, final_snap) = loop {
+    let (final_eval, final_snap, ready_ms, ready_gate) = loop {
         if req.cancel_flag.load(Ordering::Acquire)
             || session.clear_epoch.load(Ordering::Acquire) != start_clear_epoch
             || GLOBAL_CLEAR_EPOCH.load(Ordering::Acquire) != start_global_epoch
@@ -3116,6 +3121,9 @@ async fn run_full_page_warmup(
         if !(settled_url && !is_scrubbed && load_committed && dom_readable) {
             continue;
         }
+        if trace {
+            first_readable_ms.get_or_insert(elapsed_ms);
+        }
 
         if looks_like_challenge_page(eval.status, &snap.title, &snap.html) {
             ever_saw_challenge = true;
@@ -3140,6 +3148,17 @@ async fn run_full_page_warmup(
                     let err = crate::i18n_err::key("error.sourceBrowserFetchNeedsVerification");
                     if reopening {
                         state.record_interactive_abort(&plan.initial_origin, err.clone());
+                    }
+                    if trace {
+                        crate::playback_log::record(
+                            "bfetch.warmup_abort",
+                            serde_json::json!({
+                                "reason": "site_access",
+                                "shown": visible_guard.ever_shown,
+                                "status": eval.status,
+                                "elapsed_ms": elapsed_ms,
+                            }),
+                        );
                     }
                     visible_guard.abort_cleanup().await;
                     return Err(err);
@@ -3239,6 +3258,9 @@ async fn run_full_page_warmup(
         let is_blank_transition = snap.html.len() < CHALLENGE_MIN_SETTLED_HTML_BYTES
             && snap.title.trim().is_empty()
             && !looks_like_pre_wrapped_text(&snap.html);
+        if trace && !is_blank_transition && !matches!(eval.status, 403 | 429 | 503) {
+            first_normal_document_ms.get_or_insert(elapsed_ms);
+        }
 
         // Silently hide the verification UI once the page has genuinely left the challenge state
         // (never on 403/429/503 statuses, mid-reload blank frames, or partial `interactive` chunks),
@@ -3280,6 +3302,11 @@ async fn run_full_page_warmup(
             }
         }
 
+        let ready_gate = if ever_saw_challenge || visible_guard.shown {
+            "after_challenge"
+        } else {
+            normal_ready_gate(&snap.ready_state, plan.wait_for_selector.is_some())
+        };
         challenge_first_seen = None;
 
         if plan.wait_ms > 0 {
@@ -3350,10 +3377,10 @@ async fn run_full_page_warmup(
             };
             let mut merged_eval = eval2;
             merged_eval.status = merged_status;
-            break (merged_eval, snap2);
+            break (merged_eval, snap2, elapsed_ms, ready_gate);
         }
 
-        break (eval, snap);
+        break (eval, snap, elapsed_ms, ready_gate);
     };
 
     visible_guard.hide_now().await;
@@ -3418,7 +3445,7 @@ async fn run_full_page_warmup(
         warmed.insert(req.source_id.clone(), Arc::clone(session));
     }
 
-    if crate::playback_log::enabled() {
+    if trace {
         crate::playback_log::record(
             "bfetch.warmup_done",
             serde_json::json!({
@@ -3429,6 +3456,12 @@ async fn run_full_page_warmup(
                 "fast_streak": session.fast_challenge_streak.load(Ordering::Acquire),
                 "fast_cd": state.fast_cooldown_until.is_some_and(|u| Instant::now() < u),
                 "elapsed_ms": start.elapsed().as_millis() as u64,
+                "navigation_ms": navigation_ms,
+                "first_readable_ms": first_readable_ms,
+                "first_normal_document_ms": first_normal_document_ms,
+                "ready_ms": ready_ms,
+                "ready_gate": ready_gate,
+                "reused_webview": had_live_webview,
             }),
         );
     }
@@ -3497,6 +3530,17 @@ async fn run_full_page_warmup(
         oversized: final_snap.oversized,
         error: None,
     })
+}
+
+// Report only why an already accepted normal snapshot was ready.
+fn normal_ready_gate(ready_state: &str, selector_requested: bool) -> &'static str {
+    if ready_state == "complete" {
+        "complete"
+    } else if selector_requested {
+        "selector"
+    } else {
+        "late_interactive"
+    }
 }
 
 async fn run_manual_capture(
@@ -3801,7 +3845,11 @@ async fn acquire_read_guard<'a>(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockReadGuard<'a, WarmState>, String> {
-    acquire_browser_guard(session, req, plan, session.rw.read()).await
+    trace_browser_queue(
+        "read",
+        acquire_browser_guard(session, req, plan, session.rw.read()),
+    )
+    .await
 }
 
 async fn acquire_write_guard<'a>(
@@ -3809,7 +3857,38 @@ async fn acquire_write_guard<'a>(
     req: &BrowserFetchRequest,
     plan: &ValidatedFetchPlan,
 ) -> Result<tokio::sync::RwLockWriteGuard<'a, WarmState>, String> {
-    acquire_browser_guard(session, req, plan, session.rw.write()).await
+    trace_browser_queue(
+        "write",
+        acquire_browser_guard(session, req, plan, session.rw.write()),
+    )
+    .await
+}
+
+async fn trace_browser_queue<G>(
+    lock: &'static str,
+    wait: impl std::future::Future<Output = Result<G, String>>,
+) -> Result<G, String> {
+    let started = crate::playback_log::enabled().then(Instant::now);
+    let result = wait.await;
+    if let Some(started) = started {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if elapsed_ms >= 100 || result.is_err() {
+            let outcome = match &result {
+                Ok(_) => "ok",
+                Err(err) => match err.as_str() {
+                    "error.sourceBrowserFetchNeedsVerification" => "site_access",
+                    "error.sourceBrowserFetchTimeout" => "timeout",
+                    "error.sourceBrowserFetchCancelled" => "cancelled",
+                    _ => "error",
+                },
+            };
+            crate::playback_log::record(
+                "bfetch.queue",
+                serde_json::json!({ "lock": lock, "elapsed_ms": elapsed_ms, "outcome": outcome }),
+            );
+        }
+    }
+    result
 }
 
 struct InFlightGuard {
