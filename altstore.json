@@ -23,9 +23,16 @@
           "size": 8061957,
           "downloadURL": "https://github.com/zxsos/HGhubX/releases/download/v3.8.2/HGhubX_3.8.2_ios.ipa",
           "localizedDescription": "提升长剧集视频源单次查询上限，并修复诊断日志已用空间统计偏高。",
-          "minOSVersion": "13.0"
+          "minOSVersion": "15.0"
         }
-      ]
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "扫描局域网设备二维码以连接并同步数据",
+          "NSLocalNetworkUsageDescription": "发现并连接同一局域网内的其他 HGhubX 设备，用于传输视频源、同步记录与跨设备接力"
+        }
+      }
     }
   ],
   "news": []

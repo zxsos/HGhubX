@@ -141,8 +141,14 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 ### iOS 侧载更新源
 
-- 仓库根目录 [`altstore.json`](../../altstore.json) 是 AltStore / SideStore 通用源，指向正式 Release 的 `HGhubX_<version>_ios.ipa`，用户在商店添加 `https://raw.githubusercontent.com/zxsos/HGhubX/main/altstore.json` 即可安装与收到更新提示；IPA 由用户本机的 Apple ID 重签，源本身不含签名。
-- 每次标准版正式发布后运行 `node scripts/update-altstore-source.mjs <version>`（未带 `--size` 时读取 Release 资产大小），新版本写在 `versions` 首位，随后提交。`bundleIdentifier` 须与 IPA 一致（`com.hghubx.app`）。
+- 仓库根目录 [`altstore.json`](../../altstore.json) 是 AltStore Classic / SideStore 通用源，指向正式
+  Release 的 `HGhubX_<version>_ios.ipa`。在客户端添加
+  `https://raw.githubusercontent.com/zxsos/HGhubX/main/altstore.json` 后即可安装并接收更新提示；
+  IPA 由侧载客户端用用户的 Apple ID 重签。
+- 每次标准版正式发布后，在仓库根目录运行 `node scripts/update-altstore-source.mjs <version>`，随后提交。
+  维护脚本需要 Python 3，默认下载正式 IPA，也可用 `--ipa <路径>` 读取已下载的同一产物。
+  脚本核对包名和版本，从包内 `Info.plist` 读取最低 iOS 版本及隐私权限说明，以实际文件字节数填写大小，
+  并把当版条目写到 `versions` 首位。重跑同版本会保留已有日期与说明，除非传入 `--date` 或 `--notes`。
 
 ### 桌面更新签名
 
