@@ -250,6 +250,7 @@ export default function Feed({
   // 等播放画面就绪再提示，启动动画/协议、加载失败和其他面板不叠加教程。
   const showHoldGuide = !isDesktop && !holdGuide.seen && active && allowed
     && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked && !shortcutsOpen;
+  const mediaActive = active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen;
 
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
   const meta = buildFeedMeta(kind, detail, post);
@@ -455,13 +456,13 @@ export default function Feed({
                     {keepVideoSurface && (
                       /* 老 WebView 不认识 inset 简写；四边写法保证缩放舞台铺满（#138）。 */
                       <div ref={zoomStageRef} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, transform: isDesktop || (activeZoom.s === 1 && activeZoom.x === 0 && activeZoom.y === 0) ? undefined : `translate3d(${activeZoom.x}px, ${activeZoom.y}px, 0) scale(${activeZoom.s})`, transformOrigin: "center center", transition: isDesktop || pinchRef.current || zoom.g ? "none" : "transform .18s ease-out" }}>
-                        <VideoSurface ref={videoRef} src={playUrl} preferDirect={preferDirect} poster={posterUrl} autoPlay active={active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen} reportPortraitDock={isDesktop} backgroundPlay={prefs.backgroundPlay} muted={muted} balanceVolume={prefs.balanceVolume}
+                        <VideoSurface ref={videoRef} src={playUrl} preferDirect={preferDirect} poster={posterUrl} autoPlay active={mediaActive} reportPortraitDock={isDesktop} backgroundPlay={prefs.backgroundPlay} muted={muted} balanceVolume={prefs.balanceVolume}
                           hlsLevel={quality.plan.hlsLevel} onHlsLevelsChange={quality.setHlsLevels}
                           pictureEnhancement={pictureEnhancement} srTestOptions={srTestOptions} onToast={toast}
                           skipTiming={kind === "video" ? (nextEpisodeNum !== undefined ? "both" : "intro") : undefined}
                           skipIntroSecs={prefs.skipIntroSecs} skipOutroSecs={prefs.skipOutroSecs}
                           initialStartTime={initialStart?.time} initialStartKey={initialStart?.key} initialStartDuration={initialStart?.duration}
-                          diagnosticContext={{ active: active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen, view: mode, kind, video_id: curId, episode: curEp }}
+                          diagnosticContext={{ active: mediaActive, view: mode, kind, video_id: curId, episode: curEp }}
                           volume={effectiveVolume} rate={effRate}
                           ambientGlow={ambientGlow}
                           measurementKey={measurementKey}
@@ -482,9 +483,9 @@ export default function Feed({
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
                           onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); }}
                           onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
-                          onError={(m) => {
+                          onError={(m, nativeErrorCode) => {
                             if (!isCurrentPlayback()) return;
-                            if (handleStreamError()) return;
+                            if (mediaActive && handleStreamError(nativeErrorCode)) return;
                             if (quality.tryFallback()) return;
                             setErr(m); setWaiting(false);
                           }} />

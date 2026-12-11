@@ -158,7 +158,7 @@ export function useFeedMediaLoader({
   const activePlayKeyRef = useRef(playKey);
   activePlayKeyRef.current = playKey;
   const playRequests = useRef(new Map<string, Promise<PlayInfo>>());
-  const staleAutoRefreshKeyRef = useRef("");
+  const autoRefreshRef = useRef<{ scope: string; failedAttempt: string } | null>(null);
   const initialInteractionPending = useRef(mode === "context");
   const manualInteraction = useRef("");
   const currentAttempt = useRef<{ key: string; request: Promise<PlayInfo> } | null>(null);
@@ -239,7 +239,8 @@ export function useFeedMediaLoader({
     else clearPlayQualities(key);
   }, [accountScope, lineEpoch, putPlayUrl, putPlayQualities, clearPlayQualities]);
 
-  useEffect(() => { staleAutoRefreshKeyRef.current = ""; }, [playKey, accountScope, lineEpoch]);
+  const autoRefreshScope = getAttemptKey(curEp, 0);
+  useEffect(() => { autoRefreshRef.current = null; }, [autoRefreshScope]);
 
   const isActivelyPlayingCurrent = useCallback(() => {
     const v = videoRef.current?.el();
@@ -254,7 +255,7 @@ export function useFeedMediaLoader({
     );
   }, [videoRef, playUrlsRef, playKey, playingKey, err]);
 
-  const refreshCurrentPlay = useCallback((source: "manual_refresh" | "stale_refresh", playWanted?: boolean, taint = false) => {
+  const refreshCurrentPlay = useCallback((source: "manual_refresh" | "stale_refresh" | "native_load_refresh", playWanted?: boolean, taint = false) => {
     setErr("");
     setWaiting(true);
     if (kind !== "video" || !curId || !allowed || (!canPlayHls && !canPlayMp4)) {
@@ -272,7 +273,7 @@ export function useFeedMediaLoader({
   }, [kind, curId, allowed, canPlayHls, canPlayMp4, playUrl, videoRef, clearPlayUrl, clearPlayQualities, playKey, setErr, setWaiting, setPlayingKey, setProxyRetry]);
 
   const retryStream = useCallback(() => {
-    staleAutoRefreshKeyRef.current = "";
+    autoRefreshRef.current = null;
     refreshCurrentPlay("manual_refresh", true, true);
   }, [refreshCurrentPlay]);
 
@@ -287,25 +288,29 @@ export function useFeedMediaLoader({
     retryStream();
   };
 
-  const handleStreamError = useCallback(() => {
+  const handleStreamError = useCallback((nativeErrorCode?: number) => {
+    if (!active || document.hidden) return false;
+    // Ignore further events from the attempt that is already being replaced.
+    if (autoRefreshRef.current?.failedAttempt === attemptKey) return true;
+    const nativeStartFailed = playingKey !== playKey && (nativeErrorCode === 2 || nativeErrorCode === 4);
     if (
       kind !== "video"
       || !curId
       || !allowed
       || (!canPlayHls && !canPlayMp4)
       || !playUrlsRef.current[playKey]
-      || isPlayUrlFresh(playKey)
-      || staleAutoRefreshKeyRef.current === playKey
+      || (!nativeStartFailed && isPlayUrlFresh(playKey))
+      || autoRefreshRef.current?.scope === autoRefreshScope
     ) {
       return false;
     }
-    staleAutoRefreshKeyRef.current = playKey;
-    refreshCurrentPlay("stale_refresh", undefined, true);
+    autoRefreshRef.current = { scope: autoRefreshScope, failedAttempt: attemptKey };
+    refreshCurrentPlay(nativeStartFailed ? "native_load_refresh" : "stale_refresh", undefined, true);
     return true;
-  }, [kind, curId, allowed, canPlayHls, canPlayMp4, playUrlsRef, playKey, isPlayUrlFresh, refreshCurrentPlay]);
+  }, [active, attemptKey, playingKey, kind, curId, allowed, canPlayHls, canPlayMp4, playUrlsRef, playKey, isPlayUrlFresh, autoRefreshScope, refreshCurrentPlay]);
 
   const markStreamHealthy = useCallback(() => {
-    staleAutoRefreshKeyRef.current = "";
+    autoRefreshRef.current = null;
   }, []);
 
   const putBoundedDetail = useCallback((id: number, value: Detail) => putDetail(id, value, pinnedIds()), [putDetail, pinnedIds]);
@@ -318,7 +323,7 @@ export function useFeedMediaLoader({
     // Active source was updated, overwritten, rolled back, or switched: Rust media::clear_caches()
     // has already purged inline playlists, PlayInfo headers, and decrypt bindings, so drop cached
     // stream URLs and details unconditionally to force fresh api.video() / api.play().
-    staleAutoRefreshKeyRef.current = "";
+    autoRefreshRef.current = null;
     setOriginEpoch(value => value + 1);
     clearAllPlayUrls();
     clearAllPlayQualities();
@@ -341,7 +346,7 @@ export function useFeedMediaLoader({
       }
     };
     const onLineChanged = () => {
-      staleAutoRefreshKeyRef.current = "";
+      autoRefreshRef.current = null;
       setOriginEpoch(value => value + 1);
       // Keep an actively playing, healthy stream uninterrupted while purging all
       // prefetched/inactive/errored URLs from the previous line.
