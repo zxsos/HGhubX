@@ -228,6 +228,7 @@
 | 2026-12-11 | 站点人工验证抢焦点与恢复重入 | 首页与热搜等待时误报浏览器超时；导航隐藏验证窗后仍在收尾；同步后多个页面一起重试 | 后台读取沿用前台弹窗权限，界面显隐和独占取页生命周期混用，Cookie 更新由多个挂载页面分别消费 | 人工弹窗只接受前台意图，验证等待覆盖同源取页收尾；后台保留列表并显示待验证入口，成功恢复只消费仍匹配的一个操作 | [`browser_fetch.rs`](../src-tauri/src/source/browser_fetch.rs)、[`quickOverlays.ts`](../src/shared/model/quickOverlays.ts)、[`siteAccessError.ts`](../src/tv/siteAccessError.ts)（离线验证锁及恢复对照，常驻回归待核实） |
 | 2026-12-11 | 短暂起播与切集等待闪现加载圆环 | 视频很快起播，画面中央仍短暂出现圆环 | Feed 将即时生效的 `waiting` 直接用作加载提示与测速的开关 | 播放等待状态立即生效，圆环与测速在前台持续等待 750 毫秒后才显示；按当前播放范围清理延迟，不压住错误或验证提示 | [`FeedItemChrome.tsx`](../src/features/feed/FeedItemChrome.tsx)、[`BufferingIndicator.tsx`](../src/features/playback/BufferingIndicator.tsx)（桌面与移动视口离线对照，常驻回归待核实） |
 | 2026-12-11 | 局域网会话的 Cookie 来源仍使用旧式下拉 | 连接后选择推送来源时弹出原生选择器，与视频源管理页的选择控件外观、焦点和返回行为不一致 | 会话面板直接使用原生 `<select>`，未走跨端单选组件 | 单选复用公共 `SourceSelect`；仅替换界面，保留选中来源、忙时禁用和显式发送 | [`LanActionDock.tsx`](../src/features/settings/lan/LanActionDock.tsx)、[`SourceSelect.tsx`](../src/shared/ui/SourceSelect.tsx)（桌面与 Android 视口离线对照，常驻回归待核实） |
+| 2026-12-11 | 连续切页时浏览器模式源的首屏排队 | 分类可见预览同时发起，搜索页短暂停留也加载推荐，进入下一页仍要等待前一页取页 | 视口只限制预览范围，未限制同批并发；推荐自动请求没有等待页面稳定 | 分类自动预览同一作用域最多一项在途，离页丢弃未发送的预览；搜索页浏览器模式下停留 450 毫秒再自动读取，显式操作不等待 | [`Category.tsx`](../src/features/category/Category.tsx)、[`Search.tsx`](../src/features/search/Search.tsx)（离线浏览器对照，常驻回归待核实） |
 
 新回归的追加方式：
 
