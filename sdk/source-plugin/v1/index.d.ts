@@ -551,6 +551,7 @@ export interface SourceHost {
   fetchAsync(input: HostFetchRequest): Promise<HostFetchResponse>;
   /** 同步；经应用内隔离 WebView 以 GET 方式获取白名单 HTTPS 响应与同源 Cookie（响应体上限 2 MiB UTF-8；默认在同源会话预热后优先走并发 window.fetch() 快路径保留原始 JSON/HTML，需 DOM 渲染时传 render: true 或 waitForSelector/waitMs）。 */
   browserFetch(input: HostBrowserFetchRequest): HostFetchResponse;
+  /** 同步；输入 HTML 上限 2 MiB、CSS 选择器上限 256 字节，单次最多返回 5000 个匹配节点（同一调用内复用文档解析缓存）。 */
   htmlQuery(html: string, selector: string): { text: string; html: string; attrs: Record<string, string> }[];
   readonly crypto: HostCrypto;
   readonly storage: {

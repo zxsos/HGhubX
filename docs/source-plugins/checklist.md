@@ -351,7 +351,7 @@ function mapMacCard(v) {
 
 ### 配方 2：SSR HTML 网页解析（`host.htmlQuery`）
 
-`host.htmlQuery(html, selector)` 返回 `{ text, html, attrs }[]`（单次最多 200 条），宿主对同一份 HTML 自动复用解析缓存。按探站第 `[1]`/`[2]` 节给出的分类页、卡片选择器、图片属性与详情/播放页路径改写即可：
+`host.htmlQuery(html, selector)` 返回 `{ text, html, attrs }[]`（单次最多 5000 条），宿主对同一份 HTML 自动复用解析缓存。按探站第 `[1]`/`[2]` 节给出的分类页、卡片选择器、图片属性与详情/播放页路径改写即可：
 
 ```js
 function fetchHtmlAsync(path) {

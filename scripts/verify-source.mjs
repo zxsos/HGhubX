@@ -22,7 +22,7 @@ import { checkSourceScriptSyntax, validateSourcePackage } from "./lib/source-pre
 
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const MAX_HTML_RESULTS = 200;
+const MAX_HTML_RESULTS = 5000;
 const MAX_STORAGE_KEYS = 64;
 const MAX_STORAGE_KEY_BYTES = 128;
 const MAX_STORAGE_VAL_BYTES = 32 * 1024;
