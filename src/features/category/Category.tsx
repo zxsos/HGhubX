@@ -158,6 +158,8 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const mounted = useRef(false);
   const lastLoadedScope = useRef("");
   const pending = useRef(new Set<string>());
+  const queuedPreviewsRef = useRef(new Set<string>());
+  const automaticPreviewScopesRef = useRef(new Set<string>());
   const activeRef = useRef(active);
   activeRef.current = active;
   const loadedKeysRef = useRef(new Set<string>());
@@ -191,12 +193,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     return list;
   }, [declaredChannels, capabilities.posts, capabilities.catalog.categories, capabilities.home]);
   const showDefaultPosts = capabilities.posts && !channels.some((c) => c.kind === "post");
+  const serializePreviews = activeSource?.networkMode === "browser";
+  const accountRevision = accountGeneration();
   const channelSignature = useMemo(() => channels.map(ch => [
     ch.id, ch.kind, ch.preview?.cate?.trim(), configuredLimit(ch), catalogSortDefaultKey(ch.sorts),
   ]), [channels]);
   const previewScope = JSON.stringify([
     activeSource?.id, activeSource?.version, activeSource?.installedAt,
-    accountScope, accountGeneration(), lineEpoch, channelSignature, showDefaultPosts,
+    accountScope, accountRevision, lineEpoch, channelSignature, showDefaultPosts,
   ]);
   const scopeRef = useRef(previewScope);
   scopeRef.current = previewScope;
@@ -209,16 +213,21 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   const loadPreview = useCallback(async (key: string, ch?: ResolvedChannel): Promise<void> => {
     const inFlightKey = JSON.stringify([previewScope, key]);
-    if (scopeRef.current !== previewScope || pending.current.has(inFlightKey)) return;
+    if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision
+      || pending.current.has(inFlightKey)) return;
     const publish = (entry: PreviewEntry) => {
-      if (!mounted.current || scopeRef.current !== previewScope) return;
+      if (!mounted.current || scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return;
       setPreviews(previous => {
-        if (scopeRef.current !== previewScope) return previous;
+        if (scopeRef.current !== previewScope || accountGeneration() !== accountRevision) return previous;
         const byChannel = previous.scope === previewScope ? new Map(previous.byChannel) : new Map<string, PreviewEntry>();
         byChannel.set(key, { ...byChannel.get(key), ...entry });
         return { scope: previewScope, byChannel };
       });
     };
+    loadedKeysRef.current.add(key);
+    queuedPreviewsRef.current.delete(key);
+    const node = shelfNodesRef.current.get(key);
+    if (node) observerRef.current?.unobserve(node);
     pending.current.add(inFlightKey);
     publish({ loading: true, error: undefined });
     try {
@@ -245,14 +254,29 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     } finally {
       pending.current.delete(inFlightKey);
     }
-  }, [previewScope]);
+  }, [previewScope, accountGeneration, accountRevision]);
 
-  const ensurePreviewLoaded = useCallback((key: string) => {
-    if (!activeRef.current || scopeRef.current !== previewScope) return;
-    if (loadedKeysRef.current.has(key)) return;
-    loadedKeysRef.current.add(key);
-    void loadPreview(key, shelfChannelMapRef.current.get(key));
-  }, [previewScope, loadPreview]);
+  const drainPreviews = useCallback(function drain() {
+    if (!mounted.current || !activeRef.current || scopeRef.current !== previewScope
+      || accountGeneration() !== accountRevision) return;
+    const running = automaticPreviewScopesRef.current;
+    if (serializePreviews && running.has(previewScope)) return;
+
+    const queue = queuedPreviewsRef.current;
+    for (const key of queue) {
+      queue.delete(key);
+      if (loadedKeysRef.current.has(key)) continue;
+      if (serializePreviews) {
+        running.add(previewScope);
+        void loadPreview(key, shelfChannelMapRef.current.get(key)).finally(() => {
+          running.delete(previewScope);
+          drain();
+        });
+        break;
+      }
+      void loadPreview(key, shelfChannelMapRef.current.get(key));
+    }
+  }, [previewScope, accountGeneration, accountRevision, serializePreviews, loadPreview]);
 
   const setShelfNode = useCallback((key: string, node: HTMLElement | null) => {
     const prev = shelfNodesRef.current.get(key);
@@ -269,6 +293,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   useEffect(() => {
     if (!active) return;
+    const queue = queuedPreviewsRef.current;
     if (lastLoadedScope.current !== previewScope) {
       lastLoadedScope.current = previewScope;
       loadedKeysRef.current.clear();
@@ -282,18 +307,22 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     if (!remaining.length) return;
     const root = scrollRef.current;
     if (typeof IntersectionObserver === "undefined" || !root) {
-      remaining.forEach(ensurePreviewLoaded);
-      return;
+      remaining.forEach((key) => queue.add(key));
+      drainPreviews();
+      return () => queue.clear();
     }
 
+    let watching = true;
     const observer = new IntersectionObserver(
       (entries) => {
+        if (!watching || !activeRef.current || scopeRef.current !== previewScope) return;
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
           const key = entry.target.getAttribute("data-channel-shelf");
-          if (key) ensurePreviewLoaded(key);
-          observer.unobserve(entry.target);
+          if (!key || loadedKeysRef.current.has(key)) continue;
+          if (entry.isIntersecting) queue.add(key);
+          else queue.delete(key);
         }
+        drainPreviews();
       },
       { root, rootMargin: "420px 0px", threshold: 0 },
     );
@@ -301,13 +330,16 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     for (const key of remaining) {
       const node = shelfNodesRef.current.get(key);
       if (node) observer.observe(node);
-      else ensurePreviewLoaded(key);
+      else queue.add(key);
     }
+    drainPreviews();
     return () => {
+      watching = false;
+      queue.clear();
       observer.disconnect();
       if (observerRef.current === observer) observerRef.current = null;
     };
-  }, [active, previewScope, channels, showDefaultPosts, ensurePreviewLoaded]);
+  }, [active, previewScope, channels, showDefaultPosts, drainPreviews]);
 
   const runtimeCategoriesScope = JSON.stringify([
     activeSource?.id, activeSource?.version, activeSource?.installedAt, accountScope, accountGeneration(), lineEpoch,

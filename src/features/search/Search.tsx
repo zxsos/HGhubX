@@ -1,6 +1,6 @@
 import { Button, Form, Input, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
@@ -32,6 +32,7 @@ function renderSearchLoadedSummary(keyword: string, count: number, total: number
 }
 
 const getSearchPostKey = (post: Post) => post.id;
+const BROWSER_SEARCH_STAY_MS = 450;
 
 export default function Search({ active, wide }: { active: boolean; wide: boolean }) {
   const { push } = useNavigationActions();
@@ -57,9 +58,30 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const resetSearchRef = useRef<(focus?: boolean) => void>(() => {});
+  const deferDiscovery = activeSource?.networkMode === "browser";
+  const accountRevision = accountGeneration();
   const hotScope = JSON.stringify([
-    activeSource?.id, activeSource?.version, activeSource?.installedAt, lineEpoch, accountScope, accountGeneration(),
+    activeSource?.id, activeSource?.version, activeSource?.installedAt, lineEpoch, accountScope, accountRevision,
   ]);
+  // A dedicated token prevents a previous visit from enabling auto-load on rapid return.
+  const discoveryVisit = useMemo(() => ({}), [active, submitted, deferDiscovery, hotScope]);
+  const [settledDiscoveryVisit, setSettledDiscoveryVisit] = useState<object | null>(null);
+  const waitingForSource = sourceStateStatus === "loading";
+  const discoveryScheduled = deferDiscovery && active && !submitted && settledDiscoveryVisit !== discoveryVisit;
+  const discoveryActive = active && !submitted && !discoveryScheduled && !waitingForSource;
+  const discoveryTimerRef = useRef<number | undefined>(undefined);
+  const cancelDiscoveryTimer = useCallback(() => {
+    window.clearTimeout(discoveryTimerRef.current);
+    discoveryTimerRef.current = undefined;
+  }, []);
+  useEffect(() => {
+    if (!deferDiscovery || !active || submitted) return;
+    discoveryTimerRef.current = window.setTimeout(() => {
+      discoveryTimerRef.current = undefined;
+      if (accountGeneration() === accountRevision) setSettledDiscoveryVisit(discoveryVisit);
+    }, BROWSER_SEARCH_STAY_MS);
+    return cancelDiscoveryTimer;
+  }, [active, submitted, deferDiscovery, discoveryVisit, accountGeneration, accountRevision, cancelDiscoveryTimer]);
   const [hotVideos, setHotVideos] = useState<HotSearchVideo[]>([]);
   const [hotLoading, setHotLoading] = useState(false);
   const [hotError, setHotError] = useState<string | null>(null);
@@ -90,8 +112,8 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     if (active && !isMobile) inputRef.current?.focus();
   }, [active]);
 
-  const refreshHot = async (force = false) => {
-    if (hotBusy.current && !force) return;
+  const refreshHot = useCallback(async () => {
+    if (hotBusy.current || hotScopeRef.current !== hotScope || accountGeneration() !== accountRevision) return;
     const seq = ++hotSeq.current;
     const reqScope = hotScope;
     hotNeedsVerification.current = false;
@@ -100,11 +122,11 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     setHotError(null);
     try {
       const res = await api.searchHot();
-      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current) return;
+      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current || accountGeneration() !== accountRevision) return;
       setHotVideos(res.items);
       hotLoadedAt.current = Date.now();
     } catch (e) {
-      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current) return;
+      if (!aliveRef.current || seq !== hotSeq.current || reqScope !== hotScopeRef.current || accountGeneration() !== accountRevision) return;
       hotNeedsVerification.current = isSiteAccessError(e);
       setHotError(e instanceof Error ? e.message : tr("search.failedToLoadTrendingSearchesPlease"));
     } finally {
@@ -113,23 +135,24 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         if (aliveRef.current) setHotLoading(false);
       }
     }
-  };
+  }, [hotScope, accountGeneration, accountRevision]);
   useEffect(() => {
     const scopeChanged = hotLoadedScope.current !== hotScope;
     if (scopeChanged) {
       hotLoadedScope.current = hotScope;
       hotLoadedAt.current = 0;
+      hotSeq.current++;
       hotBusy.current = false;
       hotNeedsVerification.current = false;
       setHotLoading(false);
       setHotVideos([]);
       setHotError(null);
     }
-    if (sourceStateStatus === "loading" || !capabilities.catalog.rankings) return;
+    if (!capabilities.catalog.rankings) return;
     // Covering and uncovering Search should not retry an uncompleted verification.
-    if (active && !submitted && !hotNeedsVerification.current
-      && Date.now() - hotLoadedAt.current > 60_000) void refreshHot(scopeChanged);
-  }, [active, hotScope, submitted, sourceStateStatus, capabilities.catalog.rankings]);
+    if (discoveryActive && !hotNeedsVerification.current
+      && Date.now() - hotLoadedAt.current > 60_000) void refreshHot();
+  }, [discoveryActive, hotScope, capabilities.catalog.rankings, refreshHot]);
 
   useEffect(() => {
     if (!capabilities.posts && tab === "post") setTab("video");
@@ -144,6 +167,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const submit = (keyword: string) => {
     const k = keyword.trim();
     if (!k) return;
+    cancelDiscoveryTimer();
     setQ(k);
     setSubmitted(k);
     addSearch(k);
@@ -179,14 +203,14 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
   /* 热搜榜不含标签；仅在开启屏蔽规则时按当前线路并发补查详情标签，未核验前不提前展示。 */
   useEffect(() => {
-    if (!active || querying || !filtering || !missingHotIds.length) return;
+    if (!discoveryActive || !filtering || !missingHotIds.length) return;
     let cancelled = false;
     const reqScope = hotScope;
     const queue = [...missingHotIds];
     const loaded: Record<number, readonly string[]> = {};
     const failed: number[] = [];
     const worker = async () => {
-      while (!cancelled && queue.length > 0) {
+      while (!cancelled && hotScopeRef.current === reqScope && accountGeneration() === accountRevision && queue.length > 0) {
         const id = queue.shift()!;
         try {
           const detail = await api.video(id);
@@ -209,7 +233,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, querying, filtering, hotScope, missingHotKey, hotTagState.retry]);
+  }, [discoveryActive, filtering, hotScope, missingHotKey, hotTagState.retry, accountGeneration, accountRevision]);
 
   const verifiedHotVideos = filtering
     ? hotVideos.filter(v => v.video_id in currentHotTags).map(v => ({ ...v, tags: currentHotTags[v.video_id] }))
@@ -318,7 +342,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                       )}
                     </>
                   ) : renderHotList(verifiedHotVideos)
-                ) : !hotError && <p role="status" className="mt-3 text-[12px] text-mut">{hotLoading ? tr("common.loading") : tr("search.noTrendingVideos")}</p>}
+                ) : !hotError && <p role="status" className="mt-3 text-[12px] text-mut">{hotLoading || waitingForSource || discoveryScheduled ? tr("common.loading") : tr("search.noTrendingVideos")}</p>}
               </Surface>
             )}
 
@@ -328,9 +352,9 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               </Surface>
             )}
 
-            {capabilities.catalog.tags && <SearchTags key={JSON.stringify([lineEpoch, accountScope])} active={active} />}
+            {capabilities.catalog.tags && <SearchTags key={JSON.stringify([lineEpoch, accountScope])} active={discoveryActive} />}
 
-            {capabilities.catalog.authors && <SearchAuthors key={lineEpoch} active={active} />}
+            {capabilities.catalog.authors && <SearchAuthors key={lineEpoch} active={discoveryActive} />}
           </>
         ) : (
           <>

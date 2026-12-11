@@ -7,6 +7,7 @@ pub(crate) mod browser_fetch_desktop;
 pub(crate) mod clearance;
 pub(crate) mod commands;
 pub(crate) mod crypto;
+mod fetch_trace;
 pub(crate) mod file_import;
 pub(crate) mod lan;
 pub(crate) mod manifest;

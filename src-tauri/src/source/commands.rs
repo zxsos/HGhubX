@@ -1707,6 +1707,7 @@ pub async fn source_verify_site(
         .unwrap_or_default()
     };
     let bf_req = super::browser_fetch::BrowserFetchRequest {
+        trace: None,
         source_id: trimmed.clone(),
         source_name: pkg.manifest.name.clone(),
         url: entry_url.as_str().to_string(),
