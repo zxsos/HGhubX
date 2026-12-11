@@ -230,6 +230,11 @@ export interface HostFetchRequest {
   redirect?: "follow" | "manual";
   /** 默认 "text"；设为 "base64" 时返回原始字节的标准 Base64（bodyBase64），text 置空。 */
   responseType?: "text" | "base64";
+  /**
+   * 浏览器模式下普通文本 GET 进入整页导航时的可选 HTML 就绪提示：仅在普通页面已可读且全部 Rust 正则表达式匹配时提前返回快照。
+   * 最多 4 条，每条最多 256 UTF-8 字节；请匹配解析所需的完整内容。无匹配或任一表达式无效时沿用正常等待；不改变同源快速取页或站点验证。
+   */
+  browserReadyHtml?: string[];
 }
 
 export interface HostFetchResponse {

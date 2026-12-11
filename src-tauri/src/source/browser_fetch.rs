@@ -39,6 +39,8 @@ pub(crate) const MANUAL_CAPTURE_DEFAULT_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MANUAL_CAPTURE_MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const MAX_BROWSER_FETCH_WAIT_MS: u64 = 5_000;
 pub(crate) const MAX_BROWSER_FETCH_SELECTOR_BYTES: usize = 256;
+pub(crate) const MAX_BROWSER_READY_HTML_PATTERNS: usize = 4;
+pub(crate) const MAX_BROWSER_READY_HTML_PATTERN_BYTES: usize = 256;
 pub(crate) const INTERACTIVE_VERIFY_MAX_WAIT_MS: u64 = 90_000;
 pub(crate) const AUTO_SETTLE_GRACE_MS: u64 = 6_000;
 const REOPEN_INTERACTIVE_GRACE_MS: u64 = 800;
@@ -473,6 +475,7 @@ pub(crate) struct BrowserFetchRequest {
     pub cookie_origins: Vec<String>,
     pub timeout_ms: u64,
     pub wait_for_selector: Option<String>,
+    pub browser_ready_html: Vec<String>,
     pub wait_ms: u64,
     pub render: bool,
     pub allow_interactive: bool,
@@ -565,6 +568,7 @@ pub(crate) struct ValidatedFetchPlan {
     pub navigation_origins: Vec<String>,
     pub timeout_ms: u64,
     pub wait_for_selector: Option<String>,
+    browser_ready_html: Vec<regex::Regex>,
     pub wait_ms: u64,
     pub render: bool,
     pub manual_capture: bool,
@@ -931,6 +935,11 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
     };
     let wait_ms = req.wait_ms.min(MAX_BROWSER_FETCH_WAIT_MS);
     let render = req.manual_capture || req.render || wait_for_selector.is_some() || wait_ms > 0;
+    let browser_ready_html = if render {
+        Vec::new()
+    } else {
+        compile_browser_ready_html(&req.browser_ready_html)
+    };
     let clean_title = sanitize_single_line(&req.source_name, &req.source_id, 64);
 
     Ok(ValidatedFetchPlan {
@@ -942,6 +951,7 @@ pub(crate) fn validate_request(req: &BrowserFetchRequest) -> Result<ValidatedFet
         navigation_origins: nav_origins,
         timeout_ms,
         wait_for_selector,
+        browser_ready_html,
         wait_ms,
         render,
         manual_capture: req.manual_capture,
@@ -3282,7 +3292,7 @@ async fn run_full_page_warmup(
 
         // Guard against closing the verification window on mid-reload blank frames or lingering
         // 403/429/503 challenge HTTP statuses while Cloudflare transitions between challenge steps.
-        if ever_saw_challenge || visible_guard.shown {
+        let ready_gate = if ever_saw_challenge || visible_guard.shown {
             if matches!(eval.status, 403 | 429 | 503) {
                 challenge_cleared_polls = 0;
                 continue;
@@ -3299,20 +3309,14 @@ async fn run_full_page_warmup(
             if challenge_cleared_polls < CHALLENGE_CLEAR_STABLE_POLLS {
                 continue;
             }
-        } else {
-            let ready_settled = snap.ready_state == "complete"
-                || (snap.ready_state == "interactive"
-                    && ((plan.wait_for_selector.is_some() && snap.selector_found)
-                        || elapsed_ms >= LATE_INTERACTIVE_SETTLE_MS));
-            if !(ready_settled && snap.selector_found) {
-                continue;
-            }
-        }
-
-        let ready_gate = if ever_saw_challenge || visible_guard.shown {
             "after_challenge"
         } else {
-            normal_ready_gate(&snap.ready_state, plan.wait_for_selector.is_some())
+            let Some(gate) = normal_document_ready_gate(
+                &snap, plan, eval.status, elapsed_ms, is_blank_transition,
+            ) else {
+                continue;
+            };
+            gate
         };
         challenge_first_seen = None;
 
@@ -3540,14 +3544,42 @@ async fn run_full_page_warmup(
     })
 }
 
-// Report only why an already accepted normal snapshot was ready.
-fn normal_ready_gate(ready_state: &str, selector_requested: bool) -> &'static str {
-    if ready_state == "complete" {
-        "complete"
-    } else if selector_requested {
-        "selector"
-    } else {
-        "late_interactive"
+fn compile_browser_ready_html(patterns: &[String]) -> Vec<regex::Regex> {
+    if patterns.len() > MAX_BROWSER_READY_HTML_PATTERNS {
+        return Vec::new();
+    }
+    patterns.iter().map(|pattern| {
+        if pattern.trim().is_empty() || pattern.len() > MAX_BROWSER_READY_HTML_PATTERN_BYTES
+            || pattern.chars().any(char::is_control)
+        {
+            return None;
+        }
+        regex::RegexBuilder::new(pattern)
+            .size_limit(64 * 1024)
+            .dfa_size_limit(64 * 1024)
+            .nest_limit(32)
+            .build().ok().filter(|pattern| !pattern.is_match(""))
+    }).collect::<Option<Vec<_>>>().unwrap_or_default()
+}
+
+/// Only called on an ordinary document after navigation and challenge checks.
+fn normal_document_ready_gate(
+    snap: &DomSnapshot,
+    plan: &ValidatedFetchPlan,
+    status: u16,
+    elapsed_ms: u64,
+    is_blank_transition: bool,
+) -> Option<&'static str> {
+    if !snap.selector_found { return None; }
+    match snap.ready_state.as_str() {
+        "complete" => Some("complete"),
+        "interactive" if plan.wait_for_selector.is_some() => Some("selector"),
+        "interactive" if elapsed_ms >= LATE_INTERACTIVE_SETTLE_MS => Some("late_interactive"),
+        "interactive" if !plan.render && !is_blank_transition && !snap.html.is_empty()
+            && (status == 0 || (200..300).contains(&status))
+            && !plan.browser_ready_html.is_empty()
+            && plan.browser_ready_html.iter().all(|pattern| pattern.is_match(&snap.html)) => Some("content_hint"),
+        _ => None,
     }
 }
 
@@ -4086,6 +4118,7 @@ mod tests {
             cookie_origins: vec!["https://example.com".into()],
             timeout_ms: 15_000,
             wait_for_selector: None,
+            browser_ready_html: Vec::new(),
             wait_ms: 0,
             render: false,
             allow_interactive: true,

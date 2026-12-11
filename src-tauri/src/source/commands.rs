@@ -1719,6 +1719,7 @@ pub async fn source_verify_site(
         cookie_origins: cookie_origins.clone(),
         timeout_ms: 300_000,
         wait_for_selector: None,
+        browser_ready_html: Vec::new(),
         wait_ms: 0,
         render: true,
         allow_interactive: true,
