@@ -45,6 +45,7 @@ type Props = {
   onTogglePlay?: (playing: boolean) => void;
   onToggleMute?: () => void;
   balanceVolume?: boolean;
+  forceHevcCompatibility?: boolean;
   controls?: boolean;
   className?: string;
   diagnosticContext?: Record<string, unknown>;
@@ -100,7 +101,7 @@ function InlineSeekRow({
 
 export default function Player({
   src, preferDirect = false, scopeKey, poster, autoPlay, active = true, backgroundPlay = false, autoPip = false, muted = false, volume = 1, loop = false,
-  ambientGlow = false, pictureEnhancement, mediaMeta, balanceVolume = false, onEnded, onPlaying,
+  ambientGlow = false, pictureEnhancement, mediaMeta, balanceVolume = false, forceHevcCompatibility = false, onEnded, onPlaying,
   onTogglePlay, onToggleMute, controls = true, className = "", diagnosticContext = {},
 }: Props) {
   const surfaceRef = useRef<VideoHandle>(null);
@@ -315,6 +316,7 @@ export default function Player({
             ambientGlow={ambientGlow}
             pictureEnhancement={pictureEnhancement}
             balanceVolume={balanceVolume}
+            forceHevcCompatibility={forceHevcCompatibility}
             diagnosticContext={surfaceDiagnosticContext}
             onClick={onSurfaceClick}
             onTime={playbackClock.publish}

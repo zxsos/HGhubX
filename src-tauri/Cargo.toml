@@ -118,6 +118,8 @@ tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
 tauri-plugin-updater = "=2.14.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tokio = { version = "1", features = ["process", "fs"] }
+tempfile = "3"
 # 读 HKCU Internet Settings 判断系统代理是否启用（只报 bool，地址交给 reqwest system-proxy）。
 winreg = "0.56"
 # 枚举物理局域网网卡以避开 VPN/WSL/Hyper-V 虚拟网卡（Cargo.lock 已有 windows-sys 0.61）。

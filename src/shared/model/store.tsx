@@ -152,6 +152,7 @@ type Persist = GuestData & {
   swipeEp: boolean;
   /** 优先高清：有 HEVC 就用 HEVC，播不了自动回退标准 */
   preferHevc: boolean;
+  forceHevcCompatibility: boolean;
   /** App-level volume leveling: compress peaks and use slow AGC to level sources. */
   balanceVolume: boolean;
   /** 播放控件开始淡化的闲置秒数；沿用原全屏设置键，0=关闭。 */
@@ -183,7 +184,7 @@ const LS = STORAGE_KEYS.app;
 const DEFAULTS: Persist = {
   likes: [], favs: [], history: [], follows: [],
   muted: true, muteOnStartup: true, volume: 0.7, searchHist: [], swipeEp: true, preferHevc: true,
-  balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: false, enhanceMode: "off", enhanceStrength: "standard",
+  forceHevcCompatibility: false, balanceVolume: false, fsIdleSecs: 3, startupTab: "home", ambientGlow: false, enhanceMode: "off", enhanceStrength: "standard",
   idleControlsTransparency: 60,
   skipIntroSecs: 0, skipOutroSecs: 0, hlsAdFilter: false, holdSlowEnabled: false, hiddenPlaybackButtons: [], oledGuard: false,
 };
@@ -327,6 +328,7 @@ function loadPersistWithMeta(): LoadedPersist {
       swipeEp,
       muteOnStartup,
       muted: muteOnStartup || p.muted === true,
+      forceHevcCompatibility: p.forceHevcCompatibility === true,
       balanceVolume,
       fsIdleSecs,
       idleControlsTransparency,
@@ -460,6 +462,7 @@ type Store = {
   muteOnStartup: boolean; setMuteOnStartup: (on: boolean) => void;
   swipeEp: boolean; setSwipeEp: (on: boolean) => void;
   preferHevc: boolean; setPreferHevc: (on: boolean) => void;
+  forceHevcCompatibility: boolean; setForceHevcCompatibility: (on: boolean) => void;
   balanceVolume: boolean; setBalanceVolume: (on: boolean) => void;
   fsIdleSecs: number; setFsIdleSecs: (s: number) => void;
   idleControlsTransparency: number; setIdleControlsTransparency: (percent: number) => void;
@@ -595,6 +598,7 @@ export type PreferencesState = Pick<
   | "muteOnStartup" | "setMuteOnStartup"
   | "swipeEp" | "setSwipeEp"
   | "preferHevc" | "setPreferHevc"
+  | "forceHevcCompatibility" | "setForceHevcCompatibility"
   | "balanceVolume" | "setBalanceVolume"
   | "fsIdleSecs" | "setFsIdleSecs"
   | "idleControlsTransparency" | "setIdleControlsTransparency"
@@ -1412,6 +1416,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setPreferHevc = useCallback((on: boolean) => {
     setP((s) => ({ ...s, preferHevc: on }));
   }, []);
+  const setForceHevcCompatibility = useCallback((on: boolean) => {
+    setP((s) => ({ ...s, forceHevcCompatibility: on }));
+  }, []);
   const setBalanceVolume = useCallback((on: boolean) => {
     setP((s) => ({ ...s, balanceVolume: on }));
   }, []);
@@ -1530,6 +1537,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     muteOnStartup: p.muteOnStartup, setMuteOnStartup,
     swipeEp: p.swipeEp, setSwipeEp,
     preferHevc: p.preferHevc, setPreferHevc,
+    forceHevcCompatibility: p.forceHevcCompatibility, setForceHevcCompatibility,
     balanceVolume: p.balanceVolume, setBalanceVolume,
     fsIdleSecs: p.fsIdleSecs, setFsIdleSecs,
     idleControlsTransparency: p.idleControlsTransparency, setIdleControlsTransparency,
@@ -1561,6 +1569,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     p.muteOnStartup, setMuteOnStartup,
     p.swipeEp, setSwipeEp,
     p.preferHevc, setPreferHevc,
+    p.forceHevcCompatibility, setForceHevcCompatibility,
     p.balanceVolume, setBalanceVolume,
     p.fsIdleSecs, setFsIdleSecs,
     p.idleControlsTransparency, setIdleControlsTransparency,

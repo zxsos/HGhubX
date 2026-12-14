@@ -122,6 +122,13 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
      `prerelease` 时标为 Pre-release）。TV 客户端通过 `check_update(edition="tv")` 读取该 Release 资产摘要与大小，
      校验 SHA-256 后由系统安装器覆盖升级。
 
+### Windows HEVC 工具与便携包
+
+`windows-hevc` 与 `preflight` 并行。Ubuntu 24.04 从指定清华镜像安装 MinGW-w64 POSIX、NASM、pkg-config 和 make。[`scripts/build-windows-hevc.sh`](../../scripts/build-windows-hevc.sh) 校验固定版本的 FFmpeg、x264 源码摘要，交叉编译仅支持本地 `fd`、`pipe` 且禁用网络的独立工具。`windows` 下载中间产物，在构建 Rust 前将工具的 SHA-256 写入 `HGHUBX_HEVC_SHA256`。打包后逐个校验构建目录和便携包中的资源摘要。正式发布只收集最终平台产物。
+
+- 安装包用 [`tauri.hevc.conf.json`](../../src-tauri/tauri.hevc.conf.json) 追加资源。便携包解压后要将 `hevc/` 和 `HGhubX.exe` 放在一起。目录包含 `ffmpeg.exe`、`COPYING.txt`、`NOTICE.txt` 及 `source/` 内的源码压缩包和重建脚本。
+- 本地复建时先在 Linux 运行 `bash scripts/build-windows-hevc.sh src-tauri/hevc`，把生成的目录放到 Windows 构建树同一路径。在 PowerShell 设置 `$env:HGHUBX_HEVC_SHA256 = (Get-FileHash src-tauri/hevc/ffmpeg.exe -Algorithm SHA256).Hash`，再运行 `pnpm tauri build --bundles nsis --config src-tauri/tauri.hevc.conf.json`。缺少编译期摘要或校验失败时不启动工具。
+
 ## 客户端更新
 
 - 标准版与 TV 版分别检查自己的正式发布。标准版在用户同意使用协议后检查，不依赖登录或导入视频源；

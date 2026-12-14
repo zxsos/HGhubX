@@ -12,6 +12,7 @@ import { mediaHost, mediaResource, observeHls, playbackLogEnabled, registerHlsVe
 import { usePlaybackActivity } from "./usePlaybackActivity";
 import { beginIosAudioPlaybackPrep, isIosAudioSessionPlaybackReady, syncIosWebAudioSession } from "./mediaSession";
 import { isNativePipActive, subscribeNativePip } from "./nativePip";
+import { watchWindowsHevc } from "./windowsHevc";
 import { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";
 import { createHlsRecovery, type HlsRecovery } from "./hlsRecovery";
 import AmbientGlow, { isAmbientGlowSupported } from "./AmbientGlow";
@@ -600,6 +601,7 @@ type Props = {
   pictureEnhancement?: { enabled: boolean; strength?: EnhanceStrength };
   /** App-level volume leveling; the Settings toggle wires it into the Web Audio chain. */
   balanceVolume?: boolean;
+  forceHevcCompatibility?: boolean;
   /** Settings-driven skip mode: `"intro"` for single/final episodes, `"both"` when a next episode exists. */
   skipTiming?: "intro" | "both";
   skipIntroSecs?: number;
@@ -642,7 +644,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   {
     src, preferDirect = false, poster, autoPlay = true, active = true, backgroundPlay = false, fadeIn = true, videoElementRef,
     reportPortraitDock = false, measurementKey = src, enhancementKey, streamKey, diagnosticContext = {}, muted = false, loop = false, fit = "contain",
-    volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false,
+    volume = 1, rate = 1, ambientGlow = false, pictureEnhancement, balanceVolume = false, forceHevcCompatibility = false,
     skipTiming, skipIntroSecs = 0, skipOutroSecs = 0, initialStartTime, initialStartKey, initialStartDuration,
     hlsLevel, onHlsLevelsChange,
     srTestOptions, onToast,
@@ -1352,6 +1354,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     let disposed = false;
     const source = playbackSource(src, canUseHlsJs(), preferDirect);
     let disconnectNative: (() => void) | undefined;
+    let disconnectHevc: (() => void) | undefined;
     let detachHlsListeners: (() => void) | undefined;
 
     /* 换源时先把音量/倍速套回去：hls 重新 attach 后浏览器会把它们重置成默认值 */
@@ -1384,6 +1387,18 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
         onError: message => { trace("source.transport_error"); onError?.(message); },
       });
+      if (platform === "windows" && source.route.startsWith("/seg?")) {
+        disconnectHevc = watchWindowsHevc(video, source.route, {
+          force: forceHevcCompatibility,
+          current: () => !disposed && !suspendedRef.current && latestSource.current === src && videoRef.current === video,
+          active: () => activity.isActive(),
+          wantsPlay: () => activity.isPlayWanted(),
+          resume: () => activity.play("hevc_compatibility", true),
+          preparing: () => { onWaiting?.(); onToastRef.current?.(tr("player.preparingHevc"), "info", "hevc"); },
+          failed: () => onError?.(tr("player.hevcFailed")),
+          trace,
+        });
+      }
     };
 
     const attachHls = (Hls: HlsCtor) => {
@@ -1593,6 +1608,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         proxyRecovery.stash(suspendReasonRef.current ?? "page_covered");
       }
       attachedSource.current = null;
+      disconnectHevc?.();
       disconnectNative?.();
       video.removeEventListener("resize", onVideoResize);
       recoveryRef.current?.dispose(); recoveryRef.current = null;
@@ -1630,7 +1646,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, preferDirect, proxyRecovery.revision, suspended]);
+  }, [src, preferDirect, proxyRecovery.revision, suspended, forceHevcCompatibility]);
 
   useEffect(() => {
     applyHlsLevel(hlsRef.current, hlsLevel, false);

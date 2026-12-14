@@ -34,6 +34,8 @@ mod media_range;
 mod media_referer;
 mod media_stats;
 mod media_unwrap;
+#[cfg(target_os = "windows")]
+mod windows_hevc;
 mod net;
 mod net_diag;
 mod net_pool;
@@ -935,6 +937,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api::platform::app_boot,
             media_http_origin,
+            #[cfg(target_os = "windows")]
+            windows_hevc::hevc_open,
+            #[cfg(target_os = "windows")]
+            windows_hevc::hevc_next,
+            #[cfg(target_os = "windows")]
+            windows_hevc::hevc_close,
             media_stats::media_rx_bytes,
             set_back_intercept,
             system_theme,

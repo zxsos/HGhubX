@@ -150,9 +150,45 @@ jobs:
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "updater_mode=$MODE" >> "$GITHUB_OUTPUT"
 
+  windows-hevc:
+    name: Windows HEVC helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.platforms == 'all' ||
+      inputs.platforms == 'desktop' ||
+      inputs.platforms == 'windows'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 安装 Windows 交叉编译工具
+        run: |
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name 'ubuntu.sources' -delete
+          printf 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu/\n' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i -E 's|^URIs:.*|URIs: https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i -E 's|https?://[^/[:space:]]+/ubuntu/?|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' /etc/apt/sources.list
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 nasm pkg-config make
+      - name: 从校验后的源码编译独立转码程序
+        run: bash scripts/build-windows-hevc.sh src-tauri/hevc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-hevc-helper
+          path: src-tauri/hevc/
+          if-no-files-found: error
+          retention-days: 2
+
   windows:
     name: Windows (setup + portable)
-    needs: [preflight]
+    needs: [preflight, windows-hevc]
     runs-on: windows-latest
     timeout-minutes: 60
     if: >-
@@ -181,8 +217,22 @@ jobs:
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
         run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-hevc-helper
+          path: src-tauri/hevc
+      - name: 校验转码程序和随附源码
+        shell: pwsh
+        run: |
+          $hevc = "src-tauri/hevc"
+          foreach ($part in "ffmpeg.exe", "COPYING.txt", "NOTICE.txt", "source/build-windows-hevc.sh", "source/ffmpeg-*.tar.xz", "source/x264-*.tar.gz") {
+            if (-not (Test-Path "$hevc/$part" -PathType Leaf)) { throw "Missing $part" }
+          }
+          $hash = (Get-FileHash "$hevc/ffmpeg.exe" -Algorithm SHA256).Hash
+          "HGHUBX_HEVC_SHA256=$hash" >> $env:GITHUB_ENV
+          & "$hevc/ffmpeg.exe" -version
       - name: 构建（NSIS 安装包）
-        run: pnpm tauri build --bundles nsis
+        run: pnpm tauri build --bundles nsis --config src-tauri/tauri.hevc.conf.json
       - name: 收集产物（安装包 + 便携包）
         shell: pwsh
         run: |
@@ -194,7 +244,21 @@ jobs:
             $bin = (Get-ChildItem "src-tauri/target/release" -Filter *.exe | Select-Object -First 1).FullName
           }
           Copy-Item $bin "artifacts/HGhubX.exe"
-          Compress-Archive -Path "artifacts/HGhubX.exe" -DestinationPath "artifacts/HGhubX_${v}_x64_portable.zip" -Force
+          $portable = "artifacts/HGhubX_${v}_x64_portable.zip"
+          Compress-Archive -Path "artifacts/HGhubX.exe", "src-tauri/hevc" -DestinationPath $portable -Force
+          $unpacked = Join-Path $env:RUNNER_TEMP "hghubx-portable"
+          Expand-Archive -LiteralPath $portable -DestinationPath $unpacked -Force
+          if (-not (Test-Path "$unpacked/HGhubX.exe" -PathType Leaf)) { throw "Missing HGhubX.exe" }
+          $resources = (Resolve-Path "src-tauri/hevc").Path
+          foreach ($file in Get-ChildItem $resources -Recurse -File) {
+            $path = [IO.Path]::GetRelativePath($resources, $file.FullName)
+            $expected = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+            foreach ($root in "src-tauri/target/release", $unpacked) {
+              if ((Get-FileHash "$root/hevc/$path" -Algorithm SHA256).Hash -ne $expected) {
+                throw "Incorrect HEVC resource in $root ($path)"
+              }
+            }
+          }
           Remove-Item "artifacts/HGhubX.exe"
           Get-ChildItem artifacts | Select-Object Name, Length
       - name: 使用临时密钥验证 NSIS 更新签名

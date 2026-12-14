@@ -144,6 +144,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     dynamicColor, dynamicColorSupported, setDynamicColor,
     dynamicColorStyle, setDynamicColorStyle,
     dynamicColorSpec, setDynamicColorSpec,
+    forceHevcCompatibility, setForceHevcCompatibility,
     muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
     hlsAdFilter, setHlsAdFilter,
@@ -411,6 +412,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const hasAutoPip = isNativePipSupported();
   const playbackSummary = [
     preferHevc && tr("feed.preferHd"),
+    platform === "windows" && forceHevcCompatibility && tr("settings.forceHevcCompatibility"),
     backgroundPlay && tr("settings.backgroundPlay"),
     autoPip && hasAutoPip && tr("settings.autoPip"),
     skipIntroSecs > 0 && tr("settings.introS", skipIntroSecs),
@@ -449,7 +451,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
+      { isMobile, hasLines: capabilities.lines, hasHevcCompatibility: platform === "windows", hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
       {
         general: generalSummary,
         playback: playbackSummary,
@@ -839,6 +841,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
             </div>
+            {platform === "windows" && <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IFilm size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.forceHevcCompatibility")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.forceHevcCompatibilityDesc")}</div>
+              </div>
+              <Toggle desktop on={forceHevcCompatibility} onChange={setForceHevcCompatibility} label={tr("settings.forceHevcCompatibility")} />
+            </div>}
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeadphones size={16} /></span>
               <div className="flex-1 min-w-0">

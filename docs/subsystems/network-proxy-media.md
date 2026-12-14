@@ -145,6 +145,12 @@
    `NO_PROXY` 只报“已配置”，错误链中的 userinfo 替换成 `[redacted]@`。
 9. Linux 混合显卡解码选路（[`src-tauri/src/main.rs`](../../src-tauri/src/main.rs)）：仅在未显式设置 `GST_PLUGIN_FEATURE_RANK`、未开启 `__NV_PRIME_RENDER_OFFLOAD`、检测到 Intel（`0x8086`）或 AMD（`0x1002`）核显与 NVIDIA（`/sys/module/nvidia`）共存且核显实际驱动显示（存在 `connected` DRM 输出；无任何连接器状态时退回校验 `boot_vga == 1`，避免台式机/MUX 独显直连误禁 NVDEC），且零子进程核验本机存在对应核显 VA-API 驱动（`iHD`/`i965`/`radeonsi`/`r600`，`LIBVA_DRIVER_NAME=nvidia` 除外）与 GStreamer VA 插件（优先 `libgstva.so`，回退 `libgstvaapi.so`，并严格遵守 `GST_PLUGIN_SYSTEM_PATH_1_0`/`GST_PLUGIN_SYSTEM_PATH` 即使为空串也覆盖默认目录的语义）时，才写入 `GST_PLUGIN_FEATURE_RANK` 降级 `nvh264dec`/`nvh265dec`/`nvvp9dec`/`nvvp8dec`/`nvav1dec`（含旧版 `nv*sldec`）并按核显实际 `renderD<N>` 节点提升对应解码器（`renderD128` 提升 `va*dec:MAX`，非 `renderD128` 提升 `varenderD<N>*dec:MAX`，仅在 `renderD128` 为 NVIDIA 且未装 `nvidia_drv_video.so` 时双列 `va*dec:MAX` 兜底；旧插件则提升 `vaapi*dec:MAX`），避免缺少 VA-API 或 `renderD` 反序时静默退回 CPU 软解；在无硬件 AV1 解码的旧核显（如 Intel TigerLake-H）上仍降级 `nvav1dec:0`，宁可以轻量 CPU 软解处理罕见 AV1 流也不唤醒高功耗独显与跨卡拷贝。
 
+### Windows 本机转码输入
+
+[`windows_hevc/input.rs`](../../src-tauri/src/windows_hevc/input.rs) 只接受主窗口传入的 `/seg?u=…`。每段复用 `media::handle` 与原有访问策略，检查 `206`、`Content-Range`、实际长度、文件总长和作用域。切换源、账号、请求代次或解密计划后停止交付。首段最多 512 KiB，后续每段最多 2 MiB。探测、收集原片、读取单个输出分片的超时分别为 12、60、20 秒。最多两个会话，180 秒无请求时回收。
+
+[`converter.rs`](../../src-tauri/src/windows_hevc/converter.rs) 从应用旁的 `hevc/` 加载经 SHA-256 校验的程序，使用可定位的输入句柄和单向输出管道。子进程不接收播放地址或站点凭据，前端不能指定可执行文件、参数或本机路径。
+
 ## 状态转换
 
 - 客户端与 DNS 池：池未命中 → 单飞 `spawn_blocking` 构建共享 `reqwest::Client` 并挂载 `PinnedDnsResolver` → 写入 `CLIENT_POOL`（LRU 上限 32）；

@@ -31,6 +31,7 @@ export type SettingsSearchEnv = {
   hasPictureEnhance: boolean;
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
+  hasHevcCompatibility?: boolean;
   hasUiStyle: boolean;
   hasDynamicColor: boolean;
   hasAutoPip: boolean;
@@ -200,6 +201,7 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
         ...PLAYBACK_BUTTONS.map((button) => tr(button.label)),
       );
     }
+    if (env.hasHevcCompatibility) parts.push(tr(N_("settings.forceHevcCompatibility")));
     if (env.hasPictureEnhance) {
       parts.push(tr(N_("common.pictureEnhancement")), tr(N_("player.enhancementStrength")));
     }

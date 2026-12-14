@@ -280,6 +280,13 @@ const accountIdentityArgs = (identity?: AccountIdentity) => {
   };
 };
 
+/** Windows-only binary IPC. The media path is always an existing local /seg route. */
+export const windowsHevc = {
+  open: (id: string, route: string) => invoke<boolean>("hevc_open", { id, route }),
+  next: (id: string, from: number | null) => invoke<ArrayBuffer>("hevc_next", { id, from }),
+  close: (id: string) => invoke<void>("hevc_close", { id }),
+};
+
 export const api = {
   boot: () =>
     call<{

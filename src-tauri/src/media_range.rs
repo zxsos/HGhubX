@@ -2864,6 +2864,12 @@ fn parse_and_clamp_range(raw: &str) -> Option<UpstreamRange> {
     })
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn verified_range_total(header: &str, start: u64, len: usize) -> Option<u64> {
+    let parsed = parse_content_range(header)?;
+    parsed.total.filter(|_| parsed.start == start && parsed.len == len as u64)
+}
+
 fn parse_content_range(header: &str) -> Option<ParsedContentRange> {
     let trimmed = header.trim();
     if !trimmed.is_ascii() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {

@@ -201,7 +201,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const toast = useToast();
   const { push } = useNavigationActions();
   const { muted, setMuted, volume } = usePlaybackAudio();
-  const { strictSecurity, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip } = usePreferences();
+  const { strictSecurity, ambientGlow, balanceVolume, forceHevcCompatibility, enhanceMode, enhanceStrength, backgroundPlay, autoPip } = usePreferences();
   const { lineEpoch, activeSource, capabilities } = useSourceState();
   const sourceOrganization = useSourceOrganization();
   const { accountScope, isLiked, isFav, setLiked, setCollected, actionPending } = useAccount();
@@ -403,7 +403,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
             <div data-post-media className={`post-detail-media relative w-full bg-black mx-auto ${isMobile ? "is-mobile" : "is-desktop"}`}>
               {play && src ? (
                 <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} backgroundPlay={backgroundPlay} autoPip={autoPip} controls muted={muted} volume={isMobile ? 1 : volume}
-                  ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume}
+                  ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume} forceHevcCompatibility={forceHevcCompatibility}
                   mediaMeta={{
                     title: currentPost.title,
                     artist: currentPost.author?.name || "",

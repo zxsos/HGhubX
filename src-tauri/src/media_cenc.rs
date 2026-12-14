@@ -304,6 +304,44 @@ fn iter_boxes(bytes: &[u8], start: usize, limit: usize) -> Vec<BoxHeader> {
     out
 }
 
+/// Inspect the same first video/audio tracks that the Windows converter maps.
+/// Only accept clear sample entries after the normal /seg transforms.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_hevc_mp4_tracks(bytes: &[u8]) -> bool {
+    fn child(bytes: &[u8], parent: BoxHeader, kind: &[u8; 4]) -> Option<BoxHeader> {
+        iter_boxes(bytes, parent.payload_start, parent.end).into_iter().find(|b| &b.kind == kind)
+    }
+    fn sample(bytes: &[u8], mdia: BoxHeader) -> Option<[u8; 4]> {
+        let minf = child(bytes, mdia, b"minf")?;
+        let stbl = child(bytes, minf, b"stbl")?;
+        let stsd = child(bytes, stbl, b"stsd")?;
+        if read_u32_be(bytes, stsd.payload_start + 4)? != 1 { return None; }
+        Some(read_box_header(bytes, stsd.payload_start + 8, stsd.end)?.kind)
+    }
+    let Some(moov) = iter_boxes(bytes, 0, bytes.len()).into_iter().find(|b| &b.kind == b"moov") else {
+        return false;
+    };
+    let (mut video, mut audio) = (false, false);
+    for trak in iter_boxes(bytes, moov.payload_start, moov.end) {
+        if &trak.kind == b"mvex" { return false; }
+        if &trak.kind != b"trak" { continue; }
+        let Some(mdia) = child(bytes, trak, b"mdia") else { return false };
+        let Some(hdlr) = child(bytes, mdia, b"hdlr") else { return false };
+        match bytes.get(hdlr.payload_start..hdlr.end).and_then(|d| d.get(8..12)) {
+            Some(b"vide") if !video => {
+                if !matches!(sample(bytes, mdia).as_ref(), Some(b"hvc1" | b"hev1")) { return false; }
+                video = true;
+            }
+            Some(b"soun") if !audio => {
+                if sample(bytes, mdia) != Some(*b"mp4a") { return false; }
+                audio = true;
+            }
+            _ => {}
+        }
+    }
+    video && audio
+}
+
 /// Inspect top-level ISO BMFF box headers starting at file offset 0.
 pub(crate) fn inspect_top_level_boxes(head: &[u8], total_file_size: Option<u64>) -> TopLevelLayout {
     if head.len() < 12 {

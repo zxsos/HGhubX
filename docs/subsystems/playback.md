@@ -90,6 +90,14 @@
    标准版 `Feed` 与 TV 版 `PlayerPage` 仅在 `active && !paused && !document.hidden` 且当前活跃 `<video>` 已平稳缓冲（`readyState >= 3` 且前向缓冲 `>= 4s` 或已缓冲至片尾）时触发预热：以 `effectiveEpisodeEnd()`（启用片尾跳过且总时长大于 `skipIntroSecs + skipOutroSecs + 15` 时取 `duration - skipOutroSecs`）为结尾基准，当前集剩余时间进入 `min(20s, effectiveEnd * 0.5)` 窗口且下一集地址未过 `180s` 有效期时预热下一集；下一部视频需同时满足播放进度与前台连续播放时长达到阈值（桌面/Android/HarmonyOS 5 秒、iOS 8 秒，防止快速连滑或历史续播瞬间触发无效清单/密钥/分片拉取与 `ArrayBuffer` 分配），
    按 `episodes[curEpIndex + 1]` 顺序取已预取的下一集播放地址（经 `resolvePreferredStreamUrl` 匹配当前生效画质偏好/手动档位）。针对本地 `/hls`：主清单结合 `parsePreferredQualityHeight(selectedQualityId)` 优先锁定用户所选清晰度档位（未锁定时回退视口分辨率与码率）并同步解析与该变体 `AUDIO` 组匹配的 `#EXT-X-MEDIA:TYPE=AUDIO` 独立音轨子清单，子清单按下一集 `skipIntroSecs` 跳过片头后定位目标分片并并发拉取其有效非 `NONE` `#EXT-X-KEY`、非 `BYTERANGE` `#EXT-X-MAP` 与连续最多 2 个非字节范围分片，将字节提前写入 Rust 侧 `PL_CACHE` / `KEY_CACHE` / `SEG_CACHE`；针对直通 `/seg` 的 MP4：附带 `Range: bytes=0-524287` 与 `&preheat=1` 预热首段 512 KiB 写入 Rust `RANGE_CACHE`（仅请求 `${LOCAL}/hls?` 与 `${LOCAL}/seg?` 本地路由，遵守 `connect-src` CSP，不直连 `127.0.0.1` 回环；预热失败直接返回 `204` 且不落回整包下载）；同 key 在途请求由 `segment.rs` / `media_range.rs` 的 `coalesce` 共享，不额外创建第二个 `<video>` 解码器，按作用域/代次/URL/片头偏移/锁定清晰度去重，并在切集、失活、暂停、切后台（`visibilitychange`）、切线或改代理时通过 `AbortController` 取消在途预热，预热失败静默吞掉不影响当前播放。
 
+### Windows 短视频只有声音时的处理
+
+[`windowsHevc.ts`](../../src/features/playback/windowsHevc.ts) 只观察 Windows 上由原生播放器加载的 `/seg`。默认先按原方式播放。前台可见、有播放意图、时间连续推进至少 0.75 秒且观察满 900 毫秒，视频尺寸和帧数仍全为零时，才调用 `hevc_open`。已有画面则结束观察。「设置 → 播放 → 强制 HEVC 兼容播放」会在起播后直接探测，仍须确认轨道格式。该设置不改变源的选线和画质偏好。
+
+- [`windows_hevc`](../../src-tauri/src/windows_hevc/mod.rs) 检查普通 MP4 的首条视频和音频轨道。仅对符合条件的 HEVC 与 `mp4a` 组合启用本机转换。完整输入最多 96 MiB，先写入关闭即删除的临时文件，首帧等待取决于下载速度。视频软件转成 H.264 会增加 CPU 占用，音频直接复制。HLS 沿用原来的播放逻辑。
+- `hevc_next` 每次返回一个 fMP4 分片。播放器向 `MediaSource` 串行追加，前向缓冲约 12 秒。超出缓冲的跳转从目标整秒前一秒重新编码，按 `timestampOffset` 还原时间。切换时保留进度、倍速和暂停意图。暂停后停止持续拉取，空闲约 30 秒释放会话，恢复时可能要重读原片。
+- 切集或卸载调用 `hevc_close`，撤销对象地址并停止子进程。诊断事件 `hevc.probe`、`hevc.preparing`、`hevc.buffered`、`hevc.failed` 分别对应探测、准备、目标时间已缓冲和失败。确认恢复时还要检查实际画面或解码帧数。
+
 ## 状态转换
 
 - `src` 变化：清理旧 HLS/原生连接 → 清空尺寸和错误 → `waiting` →
