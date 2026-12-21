@@ -292,8 +292,8 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  macos-build:
-    name: macOS build (${{ matrix.target }})
+  macos:
+    name: macOS (arm64 + x86_64 dmg)
     needs: [preflight]
     runs-on: macos-latest
     timeout-minutes: 60
@@ -302,10 +302,6 @@ jobs:
       inputs.platforms == 'all' ||
       inputs.platforms == 'desktop' ||
       inputs.platforms == 'macos'
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.quick && '["aarch64-apple-darwin"]' || '["aarch64-apple-darwin","x86_64-apple-darwin"]') }}
     env:
       HGHUBX_SKIP_TYPECHECK: "1"
     steps:
@@ -316,61 +312,21 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ github.event_name == 'workflow_dispatch' && inputs.quick && 'aarch64-apple-darwin' || 'aarch64-apple-darwin,x86_64-apple-darwin' }}
       - uses: swatinem/rust-cache@v2.9.3
         continue-on-error: true
         timeout-minutes: 8
         with:
           workspaces: src-tauri -> target
-          key: macos-${{ matrix.target }}
+          key: macos
       - name: 配置桌面更新公钥
         if: needs.preflight.outputs.updater_mode != 'off'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
-        run: |
-          node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
-          if [ "$UPDATER_MODE" = "verify" ]; then
-            rm -rf "$RUNNER_TEMP/hghubx-ephemeral-updater"
-          fi
-      - name: 编译二进制（${{ matrix.target }}）
-        run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-bin-${{ matrix.target }}
-          path: src-tauri/target/${{ matrix.target }}/release/hghubx
-          if-no-files-found: error
-
-  macos:
-    name: macOS (arm64 + x86_64 dmg)
-    needs: [preflight, macos-build]
-    runs-on: macos-latest
-    timeout-minutes: 30
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platforms == 'all' ||
-      inputs.platforms == 'desktop' ||
-      inputs.platforms == 'macos'
-    steps:
-      - uses: actions/checkout@v7
-      - name: 版本号对齐 tag
-        shell: bash
-        run: node scripts/set-version.mjs "${{ needs.preflight.outputs.version }}"
-      - uses: ./.github/actions/setup-node-pnpm
-      - uses: dtolnay/rust-toolchain@stable
-      - name: 下载 arm64 二进制
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-bin-aarch64-apple-darwin
-          path: macos-bins/aarch64-apple-darwin
-      - name: 下载 x86_64 二进制
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.quick) }}
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-bin-x86_64-apple-darwin
-          path: macos-bins/x86_64-apple-darwin
-      - name: 分别打包（arm64 / x86_64 dmg）
+        run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 构建并分别打包（arm64 / x86_64 dmg）
         shell: bash
         run: |
           set -euo pipefail
@@ -378,6 +334,7 @@ jobs:
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.quick }}" != "true" ]; then
             TARGETS+=("x86_64-apple-darwin:x86_64")
           fi
+          pnpm run build:web
           mkdir -p src-tauri/target
           tiffutil -cathidpicheck \
             src-tauri/icons/dmg-background.png \
@@ -386,19 +343,16 @@ jobs:
           for spec in "${TARGETS[@]}"; do
             TARGET="${spec%%:*}"
             ARCH="${spec##*:}"
+            TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri build \
+              --target "$TARGET" \
+              --config '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
             BIN="src-tauri/target/$TARGET/release/hghubx"
-            mkdir -p "src-tauri/target/$TARGET/release"
-            cp "macos-bins/$TARGET/hghubx" "$BIN"
-            chmod +x "$BIN"
             lipo -info "$BIN"
             archs="$(lipo -archs "$BIN" | xargs)"
             if [ "$archs" != "$ARCH" ]; then
               echo "::error::Binary $TARGET expected single slice '$ARCH', got '$archs'"
               exit 1
             fi
-            TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri bundle \
-              --target "$TARGET" \
-              --config '{"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
           done
       - name: 收集产物
         env:
@@ -449,10 +403,6 @@ jobs:
             fi
             rm -rf "$staging"
           done
-      - name: 准备临时密钥以验证 macOS 更新签名
-        if: needs.preflight.outputs.updater_mode == 'verify'
-        shell: bash
-        run: node scripts/desktop-updater-release.mjs prepare verify
       - name: 使用临时密钥验证 macOS 更新签名
         if: needs.preflight.outputs.updater_mode == 'verify'
         env:
