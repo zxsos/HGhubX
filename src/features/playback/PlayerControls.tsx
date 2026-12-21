@@ -319,6 +319,17 @@ export default function PlayerControls({
         )}
         <DesktopTimecode clock={clock} previewStore={previewStore} duration={duration} active={clockActive} />
         <div className="player-control-spacer" />
+        {onOpenDanmaku && (
+          <Button
+            className={`player-control player-danmaku-btn ${danmakuOn ? "is-on" : ""}`}
+            aria-label={tr("danmaku.title")}
+            aria-pressed={danmakuOn}
+            data-tooltip={tr("danmaku.title")}
+            onClick={onOpenDanmaku}
+          >
+            <IDanmaku size={18} strokeWidth={1.7} />
+          </Button>
+        )}
         {hasDynamicQualities ? (
           isLegacyTwoQuality ? (
             <Button
@@ -438,17 +449,6 @@ export default function PlayerControls({
             </div>
           )}
         </div>
-        {onOpenDanmaku && (
-          <Button
-            className={`player-control player-danmaku-btn ${danmakuOn ? "is-on" : ""}`}
-            aria-label={tr("danmaku.title")}
-            aria-pressed={danmakuOn}
-            data-tooltip={tr("danmaku.title")}
-            onClick={onOpenDanmaku}
-          >
-            <IDanmaku size={18} strokeWidth={1.7} />
-          </Button>
-        )}
         <span className="player-control-sep" aria-hidden="true" />
         <div className="player-volume">
           <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
