@@ -614,6 +614,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     let all: VideoCard[] = [];
     let totalPages = 1;
     let requestedPages = 1;
+    let completedPages = 0;
     let firstTotal = 0;
     try {
       const first = await api.topic(slug, 1, TAG_METRIC_PAGE_SIZE, serverSort);
@@ -622,6 +623,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
       requestedPages = Math.min(totalPages, TAG_METRIC_MAX_PAGES);
       firstTotal = first?.videos?.pagination?.total ?? 0;
       all = first?.videos?.items ?? [];
+      completedPages = 1;
       for (let start = 2; start <= requestedPages; start += 4) {
         const batch: Promise<Awaited<ReturnType<typeof api.topic>>>[] = [];
         for (let pageNum = start; pageNum < Math.min(start + 4, requestedPages + 1); pageNum += 1) {
@@ -630,6 +632,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         const results = await Promise.all(batch);
         if (token !== sequence.current) return;
         for (const result of results) all.push(...(result?.videos?.items ?? []));
+        completedPages += results.length;
       }
       if (token !== sequence.current) return;
       const seen = new Set<string>();
@@ -645,7 +648,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         loadingMore: false,
         error: "",
       }));
-      setAllVideosLoaded(true);
+      setAllVideosLoaded(completedPages >= totalPages);
     } catch (error) {
       if (token === sequence.current) {
         setAllVideosLoaded(false);
@@ -657,7 +660,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           return {
             ...previous,
             videos,
-            page: all.length ? requestedPages : previous.page,
+            page: all.length ? completedPages : previous.page,
             pages: all.length ? totalPages : previous.pages,
             total: all.length ? Math.max(videos.length, firstTotal) : previous.total,
             loading: false,
@@ -674,12 +677,44 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     }
   }, [slug, lineEpoch, serverSort]);
 
+  const continueFiltered = async () => {
+    const current = stateRef.current;
+    if (busy.current || current.page >= current.pages) return;
+    busy.current = true;
+    const token = ++sequence.current;
+    setState(previous => ({ ...previous, loadingMore: true, error: "" }));
+    try {
+      const page = current.page + 1;
+      const data = await api.topic(slug, page, TAG_METRIC_PAGE_SIZE, serverSort);
+      if (token !== sequence.current) return;
+      const seen = new Set(current.videos.map(cardIdentityKey));
+      const more = (data.videos?.items ?? []).filter(v => !seen.has(cardIdentityKey(v)) && !!seen.add(cardIdentityKey(v)));
+      const pages = data.videos?.pagination?.pages ?? current.pages;
+      setState(previous => ({ ...previous, videos: [...previous.videos, ...more], page, pages, loadingMore: false }));
+      setAllVideosLoaded(page >= pages);
+      setVisibleCount(count => count + 20);
+    } catch (e) {
+      if (token === sequence.current) setState(previous => ({
+        ...previous, loadingMore: false, error: e instanceof Error ? e.message : tr("common.failedToLoadPleaseRetry"),
+      }));
+    } finally {
+      if (token === sequence.current) busy.current = false;
+    }
+  };
+
   const changeWorkStatus = (value: WorkStatus) => {
     if (value === workStatus) return;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     setVisibleCount(20);
     setWorkStatusSelection({ scope: sortScope, value });
-    if (value !== "all" && !allVideosLoaded) void loadAllVideos();
+    if (value === "all" && !allVideosLoaded) {
+      // A partial filter snapshot uses 100/page, never resume it at 20/page.
+      allVideosLoading.current = false;
+      busy.current = false;
+      void load(1, true);
+    } else if (value !== "all" && workStatus === "all" && !allVideosLoaded) {
+      void loadAllVideos();
+    }
   };
 
   const changeOrderSort = (value: string) => {
@@ -717,6 +752,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     busy.current = false;
     allVideosLoading.current = false;
     setIntroExpanded(false);
+    setAllVideosLoaded(false);
     if (workStatusRef.current !== "all") void loadAllVideos();
     else void load(1, true);
     return () => { sequence.current++; busy.current = false; allVideosLoading.current = false; };
@@ -822,6 +858,9 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
           <Button disabled={loadingMore} onClick={() => void (localPaging ? loadAllVideos() : load(page + 1))} className="px-3 text-primary">{tr("common.retry")}</Button>
         </div>}
         {(loadingMore || (loading && visibleVideos.length > 0)) && <div className="flex justify-center py-3"><Loader label={tr("discover.loadingMoreCollectionVideos")} className="w-6 h-6" /></div>}
+        {!loading && !loadingMore && !error && hasMore && workStatus !== "all" && visibleCount >= statusVideos.length && (
+          <Button variant="secondary" onClick={() => void continueFiltered()} className="mt-3 w-full text-[13px]">{tr("discover.loadMore", videos.length, total)}</Button>
+        )}
         {!loading && !loadingMore && !error && hasMore && autoLoadPaused && <Button variant="secondary" onClick={() => { setEmptyStreak(0); loadMore(); }} className="mt-3 w-full text-[13px]">{tr("discover.loadMore", videos.length, total)}</Button>}
         {!loading && !loadingMore && !error && visibleVideos.length > 0
           && (localPaging ? visibleCount >= statusVideos.length && page >= pages : !hasMore)
