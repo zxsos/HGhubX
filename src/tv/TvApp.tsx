@@ -458,7 +458,30 @@ export default function TvApp(){
       </div>)}
     </main>
     {current?.kind==="detail"&&<main key={page} className="tv-detail-route" data-tv-scroll-id={page}><TvErrorBoundary name="tv-detail" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><DetailRoute key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} onSeason={switchSeason} onFavorite={actions.toggleFavorite} onBack={back} onMetadata={metadata} onPlay={playFromDetail}/></TvErrorBoundary></main>}
-    {current?.kind==="player"&&<main className="w-full h-full"><TvErrorBoundary name="tv-player" modal resetKeys={[page,tv.sourceKey]} onBack={back} onHome={()=>setStack([])}><PlayerRoute key={contentKey(current.content)} content={current.content} sourceKey={tv.sourceKey} onSeason={switchSeason} preferDirect={Boolean(activeSource?.capabilities.playback.mp4&&!activeSource?.capabilities.playback.hls)} part={current.part} resumeSeconds={current.seconds} rate={playback.rate} quality={playback.quality} autoNext={playback.autoplayNext} skipIntroSecs={playback.skipIntroSecs} skipOutroSecs={playback.skipOutroSecs} onFavorite={actions.toggleFavorite} onProgress={actions.progress} onMetadata={metadata} onBack={back}/></TvErrorBoundary></main>
+    {current?.kind === "player" && (
+      <main className="w-full h-full">
+        <TvErrorBoundary name="tv-player" modal resetKeys={[page, tv.sourceKey]} onBack={back} onHome={() => setStack([])}>
+          <PlayerRoute
+            key={contentKey(current.content)}
+            content={current.content}
+            sourceKey={tv.sourceKey}
+            onSeason={switchSeason}
+            preferDirect={Boolean(activeSource?.capabilities.playback.mp4 && !activeSource?.capabilities.playback.hls)}
+            part={current.part}
+            resumeSeconds={current.seconds}
+            rate={playback.rate}
+            quality={playback.quality}
+            autoNext={playback.autoplayNext}
+            skipIntroSecs={playback.skipIntroSecs}
+            skipOutroSecs={playback.skipOutroSecs}
+            onFavorite={actions.toggleFavorite}
+            onProgress={actions.progress}
+            onMetadata={metadata}
+            onBack={back}
+          />
+        </TvErrorBoundary>
+      </main>
+    )}
     {globalNotice&&<div className="tv-notice" role="alert">{globalNotice}</div>}
     {tv.syncNotice&&<div className="tv-sync-toast" role="status">{tv.syncNotice}</div>}
     {sourceSwitcherOpen&&sourceSwitchAvailable&&<TvSourceSwitcher onClose={()=>setSourceSwitcherOpen(false)} onManage={()=>{setSourceSwitcherOpen(false);setSettingsGroupRequest(prev=>({group:"sources",seq:(prev?.seq??0)+1}));navigate("settings");}}/>}
