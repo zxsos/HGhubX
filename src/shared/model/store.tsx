@@ -1356,7 +1356,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [tab, lineEpoch]);
   const push = useCallback((pg: PageInput) => {
     if (pg.kind === "feed" && pg.source === "season") {
-      const page = { ...pg, key: `p${++seq}` };
+      const page: FeedContext = { ...pg, source: pg.source, key: `p${++seq}` };
       setStack(stack => stack[stack.length - 1]?.kind === "feed" ? [...stack.slice(0, -1), page] : [...stack, page]);
       return;
     }
