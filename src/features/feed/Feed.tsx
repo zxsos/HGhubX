@@ -108,6 +108,7 @@ export default function Feed({
   const playbackClock = useMemo(() => createPlaybackClock(), []);
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ key: "", scope: "", w: 0, h: 0 });
+  const [endedKey, setEndedKey] = useState("");
   const [paused, setPaused] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [rate, setRate] = useState(1);
@@ -477,12 +478,12 @@ export default function Feed({
                             setVsize((prev) => (prev.key === key && prev.scope === permissionKey && prev.w === w && prev.h === h ? prev : { key, scope: permissionKey, w, h }));
                             return true;
                           }}
-                          onPlay={() => { if (isCurrentPlayback()) setPaused(false); }}
+                          onPlay={() => { if (isCurrentPlayback()) { setEndedKey(""); setPaused(false); } }}
                           onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); markStreamHealthy(); } }}
                           onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
                           onSeekWaitResolved={() => { if (playingKey === playKey && isCurrentPlayback()) setWaiting(false); }}
-                          onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); }}
+                          onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); else if (currentEpisode) setEndedKey(playKey); }}
                           onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
                           onError={(m, nativeErrorCode) => {
                             if (!isCurrentPlayback()) return;
@@ -548,6 +549,10 @@ export default function Feed({
           onScrubbingChange={setDesktopScrubbing} videoFit={videoFit} onVideoFit={value => { setZoom({ s: 1, x: 0, y: 0, g: false }); setVideoFit(value); }}
           playKey={playKey} curId={curId} curEp={curEp}
           kind={kind} meta={meta} liked={liked} collected={collected} likePending={likePending} collectPending={collectPending} onLike={onLike} onFav={onFav} likeCount={likeCount} collectCount={collectCount}
+          seasonContext={allowed && kind === "video" && detail?.id === curId ? {
+            detail, ended: endedKey === playKey, scope: JSON.stringify([activeSource?.id, user?.id]),
+            sourceKey: JSON.stringify([activeSourceRev, accountScope, accountGeneration(), lineEpoch, originEpoch, revision]),
+          } : undefined}
           episodes={episodes} related={related} follows={follows} followPending={followPending}
           post={post} articleHtml={articleHtml} panel={panel} setPanel={setPanel} onSeatedDetailChange={setSeatedDetail}
           scrubbing={scrubbing} scrubPreview={scrubPreview} onBarDown={onBarDown} onBarMove={onBarMove} onBarUp={onBarUp}
