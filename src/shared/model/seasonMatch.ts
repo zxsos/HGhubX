@@ -63,6 +63,7 @@ function describe(item: SeasonItem) {
   const parsed = parseSeason(item.title);
   const declared = item.season && Number.isSafeInteger(item.season) && item.season > 0
     ? item.season : undefined;
+  const conflictWeak = declared !== undefined && parsed !== undefined && declared !== parsed.season;
   return {
     item,
     base: key(parsed?.base ?? stripSeparator(item.title)),
@@ -70,7 +71,9 @@ function describe(item: SeasonItem) {
     series: item.series_id?.trim() || "",
     season: declared ?? parsed?.season,
     // A caller may already have copied the parsed number into the card.
-    weak: parsed?.weak === true || (declared !== undefined && parsed !== undefined && declared !== parsed.season),
+    hintWeak: parsed?.weak === true,
+    conflictWeak,
+    weak: parsed?.weak === true || conflictWeak,
   };
 }
 
@@ -148,8 +151,9 @@ export function matchSeasons(
     || priority[a.relation] - priority[b.relation] || a.item.id - b.item.id);
   const confirmed = matches.filter(m => m.relation !== "suggestion");
   // An official series or an explicit source list confirms numbering that a bare title digit cannot.
-  const unconfirmed = (m: Match) => m.weak && m.relation !== "official" && m.relation !== "explicit"
-    && !(m === anchor && m.series);
+  const confirmedHint = (m: Match) => m.relation === "official" || m.relation === "explicit"
+    || (m === anchor && (m.series || explicitIds.has(m.item.id)));
+  const unconfirmed = (m: Match) => m.conflictWeak || (m.hintWeak && !confirmedHint(m));
   const seasons = confirmed.map(asItem);
   const suggestions = matches.filter(m => m.relation === "suggestion").map(asItem);
 
