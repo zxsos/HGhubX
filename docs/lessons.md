@@ -257,6 +257,7 @@
 | 2026-12-22 | iOS 深色对比度 | 当前源名称融入浅色选中行，状态栏时间和信号在深底上仍为黑色 | 选中背景依赖主色透明混合，且系统栏主题同步遗漏 iOS | 选中态使用成对的容器和前景色；状态栏单独跟随实际背景，不覆盖系统主题 | [SourceQuickSwitcher.tsx](../src/features/settings/SourceQuickSwitcher.tsx)、[ios_status_bar.m](../src-tauri/src/ios_status_bar.m)（真机及常驻回归待核实） |
 | 2026-12-22 | 标准版切集标题 | 切集后播放页仍显示作品名 | 播放层只读取作品标题，未取当前分集名 | 按 `ep_num` 匹配当前集，播放层和系统媒体会话共用有效集名，不覆盖作品元数据 | [useFeedMediaLoader.ts](../src/features/feed/useFeedMediaLoader.ts)（常驻回归待核实） |
 | 2026-12-22 | 同源季序 | 一季结束后要重新搜索，同名作品还可能属于不同系列 | 播放只认识单个作品的集表，标题无法唯一标识系列 | 优先按同源组号匹配，弱候选需确认，重号和断档不推荐下一季 | [seasonMatch](../src/shared/model/seasonMatch.ts)（常驻回归待核实） |
+| 2026-12-23 | 帖子详情命令调用未定义插件方法 | 跨源/非激活源打开图文帖子详情时插件找不到方法，帖子详情加载失败 | `source_post_detail` 把方法名写成 `"postDetail"`，但源插件契约与 SDK 导出的是 `post({ id })`，运行时无此别名 | `source_post_detail` 必须调用 `"post"`；Tauri 命令调用插件方法名须与 `methods.md` / SDK 导出保持一致 | `src-tauri/src/source/commands.rs` 的 `source_post_detail`；常驻回归待核实 |
 
 新回归的追加方式：
 

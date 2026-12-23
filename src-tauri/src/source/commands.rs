@@ -2137,7 +2137,7 @@ pub async fn source_post_detail(
     if id <= 0 {
         return Err(crate::i18n_err::key("error.sourceNotFound"));
     }
-    invoke_source_read(&session, &source_id, "postDetail", json!({ "id": id }), false).await
+    invoke_source_read(&session, &source_id, "post", json!({ "id": id }), false).await
 }
 
 #[tauri::command]
