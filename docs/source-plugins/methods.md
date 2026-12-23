@@ -74,6 +74,8 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
   `season?: number`（从 1 开始的整数）。详情也可返回 `seasons?: VideoCard[]` 直接列出同源各季，
   适合没有关键词搜索或各季不同名的源。未知值省略；大整数必须在解析时保留原字符串。
   每季独立使用原视频 ID 和集号，客户端不把不同季度的视频拼接为同一份集表。
+  当前作品以 `detail()` 为准，不能只在列表上填组号。分集名称来自 `episodes[].title`，不是季名或播放 URL。
+  完整示例和搜索、缺季、重名处理见[选季与分集标题](series.md)。
 - `PlayInfo` 提供 `id`、`ep`、`title`、`duration`（秒，未知可填 `0`）和 `video_url`，可附
   `video_url_hevc`、可选动态画质列表 `qualities`、可选内联清单 `playlist` / `playlistHevc` / `inlinePlaylists`（及 `playlistBaseUrl`）、可选流级声明式解密 `decrypt`（兼容旧单流简写 `hlsKey`）与可选 `headers?: { Referer?: string; "User-Agent"?: string; Origin?: string }`。返回 `streams.main` / `streams.hevc` 也可由客户端归一化为相应地址；
   提供 `qualities`（最多 16 项；每项含 `id` 1～48 位 `[A-Za-z0-9._-]`、`label` 1～32 字符不含 `<>`、可选 `badge` 1～16 字符、`isAuto`/`default`/`width`/`height`/`bandwidth`，以及上游 `url` 或内联 `#EXTM3U` `playlist` + 可选 `playlistBaseUrl`）时，若 `video_url` 为空，宿主按 `default` → `isAuto` → 首项自动回填 `video_url`/`streams.main`；若 `video_url_hevc` 为空，按最高非自动档（`height`/`bandwidth` 优先且不同于主地址）自动回填 `video_url_hevc`/`streams.hevc`；只返回 HEVC 时宿主会用它补主地址。旧包的 `ep_num` 仍可读取，新包优先用 `ep`。
@@ -127,8 +129,8 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
   "episode_count": 2,
   "total_episodes": 2,
   "episodes": [
-    { "ep_num": 1, "title": "第 1 集", "duration": 2700, "status": 1 },
-    { "ep_num": 2, "title": "第 2 集", "duration": 2680, "status": 1 }
+    { "ep_num": 1, "title": "启程", "duration": 2700, "status": 1 },
+    { "ep_num": 2, "title": "归途", "duration": 2680, "status": 1 }
   ],
   "counts": { "collect": 0, "comment": 0, "hot": 12800, "like": 0 },
   "author": { "id": 1, "name": "导演或来源名", "avatar": "" },
