@@ -12,7 +12,7 @@ type ParsedSeason = { base: string; season: number; query: string; weak: boolean
 
 const digits = "一二三四五六七八九";
 const marker = /(第\s*)?([一二三四五六七八九十]+|\d+)\s*[季部]|(Season\s*|S\s*)(\d+)/i;
-const suffixBoundary = /^(?:$|[\s:：·._/|｜\-–—（(【「\[）)】」\]]|国语|粤语|普通话|原声|重制版|修复版|完整版)/;
+const suffixBoundary = /^(?:$|[\s:：·._/|｜\-–—（(【「\[）)】」\]]|国语|粤语|普通话|原声|重制版|修复版|完整版|完结篇|完結篇)/;
 const extra = /剪辑|剪輯|混剪|二创|片段|片花|花絮|预告|預告|解说|解說|番外|特辑|特輯|幕后|幕後|剧透|精华版|精彩集锦|速看|\b(?:clips?|trailer|teaser|highlights?|cut)\b/i;
 
 function seasonNumber(value: string): number | undefined {
@@ -147,14 +147,18 @@ export function matchSeasons(
   matches.sort((a, b) => (a.season ?? Infinity) - (b.season ?? Infinity)
     || priority[a.relation] - priority[b.relation] || a.item.id - b.item.id);
   const confirmed = matches.filter(m => m.relation !== "suggestion");
+  // An official series or an explicit source list confirms numbering that a bare title digit cannot.
+  const unconfirmed = (m: Match) => m.weak && m.relation !== "official" && m.relation !== "explicit"
+    && !(m === anchor && m.series);
   const seasons = confirmed.map(asItem);
   const suggestions = matches.filter(m => m.relation === "suggestion").map(asItem);
 
   // Membership does not establish order. Never pick a version by rank or skip a gap.
   const n = anchor.season;
-  if (n !== undefined && !anchor.weak && !confirmed.some(m => m !== anchor && m.season === n)) {
+  if (n !== undefined && !unconfirmed(anchor)
+    && !confirmed.some(m => m !== anchor && m.season === n && !unconfirmed(m))) {
     const index = confirmed.findIndex(m => m.season === n + 1);
-    if (index >= 0 && !confirmed[index].weak && confirmed[index + 1]?.season !== n + 1) {
+    if (index >= 0 && !unconfirmed(confirmed[index]) && confirmed[index + 1]?.season !== n + 1) {
       return { seasons, suggestions, next: seasons[index] };
     }
   }

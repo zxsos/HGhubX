@@ -45,6 +45,7 @@ const tests = [
   ["inplace-search-back", "scripts/test-inplace-search-back.mjs", 9],
   ["network-settings", "scripts/test-network-settings.mjs", 9],
   ["lan-sync-merge", "scripts/test-lan-sync-merge.mjs", 2],
+  ["season-match", "scripts/test-season-match.mjs", 1],
 ];
 
 function selectShard(entries, shardIndex, shardTotal) {

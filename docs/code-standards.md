@@ -80,7 +80,7 @@ PR 验证记录写清“没有这个改动时的失败现象与修复后的实�
 
 例：`src-tauri/src/net_diag.rs` 的代理探测测试使用本地回环桩验证 GET 探测、状态码与重定向检查，并确认草稿探测不修改已保存配置；
 `media/mod.rs` 的 `live_play_chain` 标 `#[ignore]`，因为依赖上游实时地址；
-`scripts/test-smoke.mjs` 只跑不需要 ffmpeg/真实 Tauri/上游的 36 个稳定浏览器套件（含 `api-loading`、`storage-migration`、`line-selection`、`diagnostic-copy`、`ui-feedback`、`home-controls`、`account-sync`、`favorite-status-counts`、`i18n` 等）。
+`scripts/test-smoke.mjs` 只跑不需要 ffmpeg/真实 Tauri/上游的 37 个稳定套件（含 `api-loading`、`storage-migration`、`line-selection`、`diagnostic-copy`、`ui-feedback`、`home-controls`、`account-sync`、`favorite-status-counts`、`i18n`、`season-match` 等）。
 
 检查：测试进程是否能离线通过；fixture 是否包含 `status` 包装、分页、可选字段缺失和错误页。
 
