@@ -9,12 +9,14 @@ import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/d
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
 import { initLocale, useLocale } from "./shared/i18n";
 import { initDynamicColor } from "./shared/lib/dynamicColor";
+import { initBoldText } from "./shared/lib/boldText";
 import { initSystemTheme } from "./shared/lib/systemTheme";
 import ErrorBoundary from "./shared/ui/ErrorBoundary";
 
 void initLocale();
 initSystemTheme();
 initDynamicColor();
+initBoldText();
 
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);

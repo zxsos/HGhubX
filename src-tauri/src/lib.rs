@@ -236,6 +236,24 @@ fn system_theme() -> Option<String> {
     }
 }
 
+/// 返回宿主原生系统粗体文字状态（iOS `UIAccessibilityIsBoldTextEnabled`、HarmonyOS `fontWeightScale`；
+/// Android 经 `__HG_ANDROID__.getFontWeightAdjustment()` 同步读取，桌面端无系统级全局粗体开关返回 `None`）。
+#[tauri::command]
+async fn system_bold_text() -> Option<bool> {
+    #[cfg(target_os = "ios")]
+    {
+        Some(ios_layout::system_bold_text())
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        ohos_window::system_bold_text().await
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+    {
+        None
+    }
+}
+
 /// 同步 iOS 状态栏图标色，以及 HarmonyOS 系统栏图标色与窗口底色。
 #[tauri::command]
 async fn set_system_bar_theme(app: tauri::AppHandle, dark: bool) -> Result<(), String> {
@@ -855,6 +873,7 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 ios_layout::bind_file_open_app(app.handle().clone());
+                ios_layout::install_bold_text_observer(app.handle().clone());
                 ios_media_session::bind_app(app.handle().clone());
             }
             // macOS 主窗口在此创建：先按系统红绿灯尺寸算出居中位置（见 macos_titlebar.rs）
@@ -987,6 +1006,7 @@ pub fn run() {
             media_stats::media_rx_bytes,
             set_back_intercept,
             system_theme,
+            system_bold_text,
             set_system_bar_theme,
             sync_app_theme,
             sync_window_surface_icon,

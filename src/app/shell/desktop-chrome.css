@@ -40,7 +40,7 @@
   align-items: center;
   text-align: left;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-mut);
   background: transparent;
 }
@@ -53,5 +53,5 @@
 .win-quick-source-btn.is-active {
   background: color-mix(in srgb, var(--p-primary) 13%, transparent);
   color: var(--p-on);
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
 }

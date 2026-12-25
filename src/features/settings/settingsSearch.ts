@@ -50,11 +50,15 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.auto"),
       N_("settings.light"),
       N_("settings.dark"),
+      N_("settings.boldText"),
+      N_("settings.boldTextOn"),
+      N_("settings.boldTextOff"),
       N_("settings.startupPage"),
       N_("settings.language.title"),
       N_("i18n.interfaceLanguage"),
       N_("settings.languagePack"),
     ],
+    raw: ["bold", "粗体", "加粗", "字重"],
   },
   playback: {
     localized: [

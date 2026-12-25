@@ -24,6 +24,7 @@ import { clearPlaybackLog, exportPlaybackLog, formatLogSize, initPlaybackLog, LO
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
+import { BOLD_TEXT_PREFERENCES, useBoldText } from "../../shared/lib/boldText";
 import {
   DYNAMIC_COLOR_SPECS,
   DYNAMIC_COLOR_STYLES,
@@ -41,7 +42,7 @@ import DanmakuSettings from "../danmaku/DanmakuSettings";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, IClock, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
+import { IBack, IBold, IBoltF, IBroom, IChevR, IClock, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
@@ -143,6 +144,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const covered = useContext(PageCoveredContext);
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
+  const boldText = useBoldText();
   const {
     theme, themePreference, setTheme,
     androidUiStyle, androidUiStyleSupported, setAndroidUiStyle,
@@ -404,12 +406,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
+  const boldTextSummary = boldText.resolved ? tr("settings.boldText") : undefined;
   const uiStyleSummary = androidUiStyleSupported
     ? (androidUiStyle === "classic" ? tr("settings.uiStyleClassic") : tr("settings.uiStyleMd3"))
     : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
   const languageSummaryText = formatLocaleOptionSummary(getLocaleMeta(locale));
-  const generalSummary = [themeSummary, languageSummaryText, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
+  const generalSummary = [themeSummary, boldTextSummary, languageSummaryText, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
   const hasBalanceVolume = isBalanceVolumeSupported();
@@ -714,6 +717,37 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 {([['system', tr("settings.auto")], ['light', tr("settings.light")], ['dark', tr("settings.dark")]] as const).map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={themePreference === value}
                     onClick={() => setTheme(value)}>
+                    {label}
+                  </Button>
+                ))}
+              </SegmentedControl>
+            </div>
+            <div className="ios-appearance-row items-center">
+              <span className="ios-setting-icon"><IBold size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.boldText")}</div>
+                {boldText.preference === "system" && boldText.systemBold !== null && (
+                  <div className="text-[12px] text-mut">
+                    {tr("settings.systemCurrently", boldText.resolved ? tr("settings.boldTextOn") : tr("settings.boldTextOff"))}
+                  </div>
+                )}
+              </div>
+              <SegmentedControl
+                className="ios-appearance-picker"
+                aria-label={tr("settings.boldText")}
+                activeIndex={BOLD_TEXT_PREFERENCES.indexOf(boldText.preference)}
+              >
+                {([
+                  ["system", tr("settings.auto")],
+                  ["on", tr("settings.boldTextOn")],
+                  ["off", tr("settings.boldTextOff")],
+                ] as const).map(([value, label]) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    aria-pressed={boldText.preference === value}
+                    onClick={() => boldText.setPreference(value)}
+                  >
                     {label}
                   </Button>
                 ))}

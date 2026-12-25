@@ -5,6 +5,7 @@ export const STORAGE_KEYS = {
   seasonLinks: "hghubx_season_links_v1",
   swipeEp: "hghubx_swipe_ep_v2",
   theme: "hghubx_theme",
+  boldText: "hghubx_bold_text_v1",
   autoLine: "hghubx_auto_line",
   locale: "hghubx_locale",
   haptic: "hghubx_haptic_v1",
@@ -134,6 +135,34 @@ export function writeLanBgSync(enabled: boolean): void {
   try {
     if (enabled) localStorage.setItem(STORAGE_KEYS.lanBgSync, "1");
     else localStorage.removeItem(STORAGE_KEYS.lanBgSync);
+  } catch {
+    /* 隐私模式或存储受限时保持内存态生效 */
+  }
+}
+
+export const BOLD_TEXT_PREFERENCES = ["system", "on", "off"] as const;
+export type BoldTextPreference = (typeof BOLD_TEXT_PREFERENCES)[number];
+export const DEFAULT_BOLD_TEXT_PREFERENCE: BoldTextPreference = "system";
+
+export function normalizeBoldTextPreference(raw: unknown): BoldTextPreference {
+  if (raw === "on" || raw === "off" || raw === "system") return raw;
+  return DEFAULT_BOLD_TEXT_PREFERENCE;
+}
+
+/** 读取全局字体加粗偏好（默认 system 跟随系统，支持 on/off 手动覆写）；存储不可用时安全回退 system。 */
+export function readBoldTextPreference(): BoldTextPreference {
+  try {
+    return normalizeBoldTextPreference(localStorage.getItem(STORAGE_KEYS.boldText));
+  } catch {
+    return DEFAULT_BOLD_TEXT_PREFERENCE;
+  }
+}
+
+/** 写入全局字体加粗偏好；存储异常时静默忽略并保持当前内存态生效。 */
+export function writeBoldTextPreference(pref: BoldTextPreference): void {
+  const normalized = normalizeBoldTextPreference(pref);
+  try {
+    localStorage.setItem(STORAGE_KEYS.boldText, normalized);
   } catch {
     /* 隐私模式或存储受限时保持内存态生效 */
   }
