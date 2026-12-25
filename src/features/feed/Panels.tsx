@@ -119,7 +119,7 @@ export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick
             return (
               <Button key={e.ep_num} aria-current={e.ep_num === current ? "true" : undefined} onClick={() => onPick(e.ep_num)}
                 title={title}
-                className={`inline-flex items-center justify-center h-10 rounded-(--r-sm) ${title ? "px-1 text-[11px]" : "text-[13px]"} font-semibold tabular-nums pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
+                className={`inline-flex items-center justify-center min-w-0 h-10 rounded-(--r-sm) ${title ? "px-1 text-[11px]" : "text-[13px]"} font-semibold tabular-nums pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
                 <span className="min-w-0 truncate">{label}</span>
               </Button>
             );

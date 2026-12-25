@@ -1993,11 +1993,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const latestCount = detailEpisodeCount(c);
     const unwatchedLeft = cached ? unwatchedEpisodeCount(c, progress) : 0;
     const tagLine = cached ? c.tags?.slice(0, 2).join(" · ") : undefined;
+    const episodeTotal = latestCount || c.episode_count;
     const cardBadge = !cached
       ? undefined
       : favFilter === "watching"
         ? tr("account.unwatchedEps", unwatchedLeft)
-        : cardEpisodeLabel(c);
+        : cardEpisodeLabel({ ...c, episode_count: episodeTotal });
     return <MediaCard itemKey={entry.key} coverSourceId={entry.sourceId} sourceTag={sourceTag}
       blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={favFilter === "watching" ? "update" : "default"}
@@ -2013,9 +2014,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const latestCount = detailEpisodeCount(c);
     const unwatchedLeft = tab === "fav" ? unwatchedEpisodeCount(c, progress) : 0;
     const tagLine = c.tags?.slice(0, 2).join(" · ");
+    const episodeTotal = latestCount || c.episode_count;
     const cardBadge = tab === "fav" && favFilter === "watching"
       ? tr("account.unwatchedEps", unwatchedLeft)
-      : cardEpisodeLabel(c);
+      : cardEpisodeLabel({ ...c, episode_count: episodeTotal });
     return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
       subtitle={tagLine}

@@ -596,6 +596,8 @@ export interface SourceVideoCard {
   score: number;
   episode_count: number;
   total_episodes: number;
+  /** 可选：非数字最新集的完整显示名（如 `20261224`、`阿巴阿巴`），不含“更新至”前缀和“集”后缀；未完结卡片非空时由客户端按当前语言格式化为「更新至 {update_label}」。 */
+  update_label?: string;
   duration?: string;
   hot: number;
   like_count: number;
@@ -625,6 +627,8 @@ export interface SourceVideoDetail {
   score: number;
   episode_count: number;
   total_episodes: number;
+  /** 可选：非数字最新集的完整显示名（不含“更新至”前缀和“集”后缀），未完结卡片非空时按当前语言显示为「更新至 {update_label}」。 */
+  update_label?: string;
   episodes: SourceEpisode[];
   counts: { collect: number; comment: number; hot: number; like: number };
   comment_count?: number | string;
