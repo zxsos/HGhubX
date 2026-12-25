@@ -16,9 +16,9 @@
 
 ## 平台和评审规则
 
-- 标准版共享语义组件和主题变量，主题与端形态差异在组件或样式层处理，不在页面硬编码颜色、复制组件外观。Android 原生主题及 WebView 降级见[平台壳](platform-shells.md)。
+- 标准版共享语义组件和主题变量，主题与端形态差异在组件或样式层处理，不在页面硬编码颜色、复制组件外观。经典风格采用暖灰炭/暖纸面底色、细边框与克制阴影，不叠加浮雕内高光；主操作按钮禁用态（非 `aria-busy`）走不透明低对比度实体样式确保深浅色文字可读，经典开关隐藏拇指内装饰符号（Android 选用 Material 3 时仍保留 MD3 勾选图标与状态层），移动端悬浮底栏保持高不透明度防止下层封面角标透字。Android 经典默认与原生 Material 3 切换及 WebView 降级见[平台壳](platform-shells.md)。
 - [快捷切源](../../src/features/settings/SourceQuickSwitcher.tsx)的当前源使用配对的 `bg-pc` / `text-on-pc`，名称、版本号和「使用中」标记均按选中容器配色，不依赖主色的透明度混合。
-- 移动端窄屏多选项与操作按钮组优先使用等宽网格而非零散换行：设置与弹幕密度等 4–6 项单选复用 `.ios-option-grid`（`data-count` 12 列平衡排布，避免长文案截断和单颗孤儿按钮）；[`ErrorRecoveryActions`](../../src/shared/ui/ErrorRecoveryActions.tsx) 在非紧凑 `variant="overlay"` 卡片内自动铺开为对称双列网格（3 项时较宽的站点验证按钮占满整行），并与全宽主按钮对齐。
+- 移动端窄屏多选项与操作按钮组优先使用等宽网格而非零散换行：设置与弹幕密度等 4–6 项单选复用 `.ios-option-grid`（`data-count` 12 列平衡排布，避免长文案截断和单颗孤儿按钮）；分类页快捷入口（`CollectionLinks`）按 `data-count` 对齐横向卡片节奏（5 项采用上 2 下 3 的 6 列平衡排布，不混排竖向半宽磁贴）；[`ErrorRecoveryActions`](../../src/shared/ui/ErrorRecoveryActions.tsx) 在非紧凑 `variant="overlay"` 卡片内自动铺开为对称双列网格（3 项时较宽的站点验证按钮占满整行），并与全宽主按钮对齐。设置分组内的二级子标题（`.ios-settings-subhead`）统一复用 `.ios-setting-icon` 与 36px 图标列对齐，移动端设置页滚动底部预留 `ScrollEdgeButtons` 避让空间。
 - 桌面与移动端播放器控制条按语义分组并保持高度一致：桌面右侧依次为「流与弹幕 → 分隔线 → 音量与工具 → 分隔线 → 视口与全屏」；移动端全屏底栏右侧按「文字参数胶囊 → 圆形图标按钮」收拢并统一 38px 可见高度（触控热区保留 44px）。
 - TV 是独立版，复用 [`TvModal`、`TvStatus`、`TvCard`、`TvCoverImg`](../../src/tv/ui.tsx) 和[遥控器焦点管理](../../src/tv/remote.ts)；不把触屏 `Sheet` 或普通网页下拉直接搬到 TV。
 - 系统文件选择、窗口壳、首启协议与专用媒体手势控件可保留必要的原生语义和平台桥接。新增或修改例外时，须在对应子系统说明原因并验证相关交互。组件内部使用原生标签承载语义，不等于业务页面可以自行复制组件；既有专用菜单不按外观批量替换。

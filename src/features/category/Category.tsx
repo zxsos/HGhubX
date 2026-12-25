@@ -47,15 +47,6 @@ function resolveCatalogIcon(icon?: string, fallback: typeof IFilm = IFilm): type
   }
 }
 
-/** Half-width shortcut used to fit two destinations in one collection cell. */
-function CompactCollectionLink({ icon, title, onClick }: { icon: ReactNode; title: string; onClick: () => void }) {
-  return <Button onClick={onClick} aria-label={title}
-    className="ios-collection-link ios-compact-collection-link w-full h-full min-w-0 items-center overflow-hidden pressable">
-    <span aria-hidden="true" className="ios-collection-icon bg-pc text-on-pc">{icon}</span>
-    <span className="ios-collection-title max-w-full truncate whitespace-nowrap text-on">{title}</span>
-  </Button>;
-}
-
 /** Horizontal shelf with edge-to-edge mobile bleed and hover chevrons + fade masks on desktop. */
 function ShelfRow({ label, active = true, itemCount, children }: {
   label: string; active?: boolean; itemCount: number; children: ReactNode;
@@ -402,7 +393,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const isDeferred = (key: string, preview?: PreviewEntry) => paused && (!preview || preview.loading || gate.has(key));
   const defaultPostPreview = previewFor("__posts__");
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
-  const hasShortcuts = declaredShortcuts.length > 0 || capabilities.catalog.topics || capabilities.catalog.tags || capabilities.catalog.authors;
+  const shortcutCount = declaredShortcuts.length
+    + (capabilities.catalog.topics ? 1 : 0)
+    + (capabilities.catalog.tags ? 1 : 0)
+    + (capabilities.catalog.authors ? 1 : 0);
+  const hasShortcuts = shortcutCount > 0;
   const [scrolled, setScrolled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -433,7 +428,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
       <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-2`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {hasShortcuts && (
-          <CollectionLinks className="ios-category-links mb-6">
+          <CollectionLinks className="ios-category-links mb-6" data-count={shortcutCount}>
             {declaredShortcuts.map((sc, idx) => {
               const ShortcutIcon = resolveCatalogIcon(sc.icon, idx === 0 ? IClock : IStar);
               return (
@@ -445,20 +440,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               <CollectionLink icon={<ILayers size={18} />} title={tr("common.collections")}
                 onClick={() => push({ kind: "topics" })} />
             )}
-            {capabilities.catalog.tags && capabilities.catalog.authors ? (
-              <div className="ios-compact-collection-group min-w-0 h-full">
-                <CompactCollectionLink icon={<ITag size={15} />} title={tr("common.tags")}
-                  onClick={() => push({ kind: "tags" })} />
-                <CompactCollectionLink icon={<IUser size={15} />} title={tr("authors.authors")}
-                  onClick={() => push({ kind: "authors" })} />
-              </div>
-            ) : capabilities.catalog.tags ? (
+            {capabilities.catalog.tags && (
               <CollectionLink icon={<ITag size={18} />} title={tr("common.tags")}
                 onClick={() => push({ kind: "tags" })} />
-            ) : capabilities.catalog.authors ? (
+            )}
+            {capabilities.catalog.authors && (
               <CollectionLink icon={<IUser size={18} />} title={tr("authors.authors")}
                 onClick={() => push({ kind: "authors" })} />
-            ) : null}
+            )}
           </CollectionLinks>
         )}
 

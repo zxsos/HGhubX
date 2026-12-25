@@ -762,11 +762,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <SegmentedControl
                   className="ios-appearance-picker"
                   aria-label={tr("settings.uiStyle")}
-                  activeIndex={(["md3", "classic"] as const).indexOf(androidUiStyle)}
+                  activeIndex={(["classic", "md3"] as const).indexOf(androidUiStyle)}
                 >
                   {([
-                    ["md3", tr("settings.uiStyleMd3")],
                     ["classic", tr("settings.uiStyleClassic")],
+                    ["md3", tr("settings.uiStyleMd3")],
                   ] as const).map(([value, label]) => (
                     <Button
                       key={value}
@@ -856,7 +856,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               />
             </div>
             <div className="ios-settings-subhead">
-              <IGlobe size={14} aria-hidden="true" />
+              <span className="ios-setting-icon" aria-hidden="true"><IGlobe size={16} /></span>
               <span>{tr("settings.language.title")}</span>
             </div>
             <LanguageSettings open={isGroupVisible("general")} />
@@ -957,7 +957,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             <IdleControlsSetting />
             {isMobile && <>
               <div className="ios-settings-subhead">
-                <ISettings size={14} aria-hidden="true" />
+                <span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>
                 <span>{tr("settings.group.controls")}</span>
               </div>
               <PlaybackControlSettings />
@@ -1138,7 +1138,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <IChevR size={15} className="text-mut" />
             </Button>
             <div className="ios-settings-subhead">
-              <IFileText size={14} aria-hidden="true" />
+              <span className="ios-setting-icon" aria-hidden="true"><IFileText size={16} /></span>
               <span>{tr("settings.group.diagnostics")}</span>
             </div>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}

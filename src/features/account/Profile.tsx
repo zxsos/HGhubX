@@ -2379,7 +2379,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </>
         ) : (
           <>
-            <div className="flex items-baseline gap-2.5 min-w-0">
+            <div className="flex items-baseline gap-3 min-w-0">
               <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
               {compactDesktop && !user && (
                 <span className="text-[13px] font-medium text-mut tabular-nums truncate">

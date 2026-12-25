@@ -178,15 +178,15 @@ export function readDynamicColorEnabled(): boolean {
   }
 }
 
-export const ANDROID_UI_STYLES = ["md3", "classic"] as const;
+export const ANDROID_UI_STYLES = ["classic", "md3"] as const;
 export type AndroidUiStyle = (typeof ANDROID_UI_STYLES)[number];
-export const DEFAULT_ANDROID_UI_STYLE: AndroidUiStyle = "md3";
+export const DEFAULT_ANDROID_UI_STYLE: AndroidUiStyle = "classic";
 
 export function normalizeAndroidUiStyle(raw: unknown): AndroidUiStyle {
-  return raw === "classic" ? "classic" : DEFAULT_ANDROID_UI_STYLE;
+  return raw === "md3" ? "md3" : DEFAULT_ANDROID_UI_STYLE;
 }
 
-/** 读取 Android 标准版界面风格偏好（默认 md3，可切换 classic 经典风格）；非法或存储不可用时回退 md3。 */
+/** 读取 Android 标准版界面风格偏好（默认 classic 经典风格，可切换 md3）；非法或存储不可用时回退 classic。 */
 export function readAndroidUiStyle(): AndroidUiStyle {
   try {
     return normalizeAndroidUiStyle(localStorage.getItem(STORAGE_KEYS.androidUiStyle));
