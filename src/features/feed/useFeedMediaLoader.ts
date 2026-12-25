@@ -9,6 +9,7 @@ import type { PlaybackClock, VideoHandle } from "../playback";
 import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
 import { resolvePreferredStreamUrl, sanitizePlayQualities } from "../playback/qualityPolicy";
 import { isPlayKeyPinned, MAX_VIDEO_CACHE, setBoundedStringRecord } from "./feedCache";
+import { episodeDisplayTitle } from "../../shared/lib/episodeDisplay";
 
 const NEXT_EP_REUSE_TTL_MS = 120_000;
 import type { FeedMeta } from "./useFeedActions";
@@ -29,15 +30,6 @@ type PlayGuard = {
   permissionKey: string;
   playKey: string;
 };
-
-function episodeDisplayTitle(episode: Episode | undefined): string | undefined {
-  if (typeof episode?.title !== "string") return undefined;
-  const title = episode.title.trim();
-  if (!title) return undefined;
-  // The player already shows the episode number separately.
-  const numberOnly = /^(?:第\s*(\d+)\s*集|(?:ep(?:isode)?\.?\s*)?(\d+))$/i.exec(title);
-  return numberOnly && Number(numberOnly[1] ?? numberOnly[2]) === episode.ep_num ? undefined : title;
-}
 
 /** 统一视图模型：视频与图文帖子共用同一套播放界面 */
 export function buildFeedMeta(kind: "video" | "post", detail: Detail | undefined, post: Post | undefined, currentEpisode: Episode | undefined): FeedMeta {

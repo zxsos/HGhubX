@@ -15,6 +15,8 @@ export type VideoCard = {
   score: number;
   episode_count: number;
   total_episodes: number;
+  /** Optional latest-episode display label for non-numeric episode names; cards format it as "updated to" without an episode suffix. */
+  update_label?: string;
   duration?: string;
   hot: number;
   like_count: number;
@@ -49,6 +51,8 @@ export type Detail = {
   score: number;
   episode_count: number;
   total_episodes: number;
+  /** Optional latest-episode display label for non-numeric episode names; cards format it as "updated to" without an episode suffix. */
+  update_label?: string;
   episodes: Episode[];
   counts: { collect: number; comment: number; hot: number; like: number };
   comment_count?: number | string;

@@ -64,9 +64,11 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
 ### 详情与播放
 
 - [VideoCard / Detail / Episode](../../src/shared/api/types.ts)：卡片常用字段为
-  `id`、可选 `kind`（`"video"` | `"post"`，缺省 `"video"`；标注 `"post"` 时须开启 `capabilities.posts: true` 并实现 `post({ id })`）、`title`、`cover`、`tags`、`episode_count`、`total_episodes`、`score`、
+  `id`、可选 `kind`（`"video"` | `"post"`，缺省 `"video"`；标注 `"post"` 时须开启 `capabilities.posts: true` 并实现 `post({ id })`）、`title`、`cover`、`tags`、`episode_count`、`total_episodes`、可选 `update_label`、`score`、
   `hot`、`like_count`、`collect_count`、`comment_count`、`is_finished`、`is_original`；
   卡片、详情、榜单、帖子与专题均支持可选 `cover_fallbacks: string[]`，在主封面加载失败时由客户端按序回退。
+  `update_label?: string` 是非数字最新集的完整显示名（如 `20261224`、`阿巴阿巴`），不要带“更新至”前缀或“集”后缀；
+  未完结卡片非空时由客户端按当前语言显示“更新至 {update_label}”，缺省仍使用 `episode_count` 的数字模板。
   没有标签时返回 `tags: []`。详情另外提供 `description`、`author`、`counts` 和 `episodes`；
   `episodes` 的条目是 `{ ep_num, title, duration, status }`。集号用唯一的正整数并按实际选集
   顺序返回；不要为了填齐缺号伪造不存在的集。时长数值用秒。

@@ -39,6 +39,7 @@ import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
+import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
 import { ICheck, IChevR, IClock, IHeart, ILogout, IPlayF, IRefresh, IScan, ISearch, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
@@ -1992,12 +1993,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const latestCount = detailEpisodeCount(c);
     const unwatchedLeft = cached ? unwatchedEpisodeCount(c, progress) : 0;
     const tagLine = cached ? c.tags?.slice(0, 2).join(" · ") : undefined;
-    const episodeTotal = latestCount || c.episode_count;
     const cardBadge = !cached
       ? undefined
       : favFilter === "watching"
         ? tr("account.unwatchedEps", unwatchedLeft)
-        : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
+        : cardEpisodeLabel(c);
     return <MediaCard itemKey={entry.key} coverSourceId={entry.sourceId} sourceTag={sourceTag}
       blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={favFilter === "watching" ? "update" : "default"}
@@ -2013,10 +2013,9 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     const latestCount = detailEpisodeCount(c);
     const unwatchedLeft = tab === "fav" ? unwatchedEpisodeCount(c, progress) : 0;
     const tagLine = c.tags?.slice(0, 2).join(" · ");
-    const episodeTotal = latestCount || c.episode_count;
     const cardBadge = tab === "fav" && favFilter === "watching"
       ? tr("account.unwatchedEps", unwatchedLeft)
-      : c.is_finished ? tr("account.allEps", episodeTotal) : tr("account.updatedToEp", episodeTotal);
+      : cardEpisodeLabel(c);
     return <MediaCard itemId={c.id} blockedReason={reason} title={c.title} cover={c.cover} coverFallbacks={c.cover_fallbacks} score={c.score}
       badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
       subtitle={tagLine}

@@ -9,6 +9,7 @@ import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
 import { VirtualMediaGrid } from "./VirtualMediaGrid";
 import { tr, useLocale } from "../i18n";
+import { cardEpisodeLabel } from "../lib/episodeDisplay";
 
 export { VirtualMediaGrid, MEDIA_GRID_VIRTUALIZE_THRESHOLD } from "./VirtualMediaGrid";
 
@@ -159,11 +160,6 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   </Button>;
 });
 
-function completedEpisodeLabel(v: VideoCard): string {
-  const total = Number(v.total_episodes) > 0 ? Number(v.total_episodes) : Number(v.episode_count);
-  return total > 0 ? tr("account.allEps", total) : tr("account.completed");
-}
-
 export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVideo, priority = false }: {
   v: VideoCard; onOpen?: () => void; onOpenVideo?: (v: VideoCard) => void; priority?: boolean;
 }) {
@@ -179,7 +175,7 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
   }
   return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={handleOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
     progress={fmt(v.hot)}
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
@@ -241,7 +237,7 @@ export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority 
   const views = fmt(v.hot);
   return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     progress={views}
     progressLabel={tr("shared.plays", views)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""} />

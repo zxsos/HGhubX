@@ -258,6 +258,7 @@
 | 2026-12-22 | 标准版切集标题 | 切集后播放页仍显示作品名 | 播放层只读取作品标题，未取当前分集名 | 按 `ep_num` 匹配当前集，播放层和系统媒体会话共用有效集名，不覆盖作品元数据 | [useFeedMediaLoader.ts](../src/features/feed/useFeedMediaLoader.ts)（常驻回归待核实） |
 | 2026-12-22 | 同源季序 | 一季结束后要重新搜索，同名作品还可能属于不同系列 | 播放只认识单个作品的集表，标题无法唯一标识系列 | 优先按同源组号匹配，弱候选需确认，重号和断档不推荐下一季 | [seasonMatch](../src/shared/model/seasonMatch.ts)（常驻回归待核实） |
 | 2026-12-23 | 帖子详情命令调用未定义插件方法 | 跨源/非激活源打开图文帖子详情时插件找不到方法，帖子详情加载失败 | `source_post_detail` 把方法名写成 `"postDetail"`，但源插件契约与 SDK 导出的是 `post({ id })`，运行时无此别名 | `source_post_detail` 必须调用 `"post"`；Tauri 命令调用插件方法名须与 `methods.md` / SDK 导出保持一致 | `src-tauri/src/source/commands.rs` 的 `source_post_detail`；常驻回归待核实 |
+| 2026-12-25 | 非数字分集标题与更新文案 | 综艺分集为日期、日期+上中下或文字时，选集只显示 1、2、3，卡片统一显示「更新至 1 集」 | `EpisodesPanel` 固定渲染 `ep_num`；卡片只有数字 `episode_count` 与「更新至 N 集」模板，无法承载最新集显示名 | 选集按钮优先显示非默认 `episodes[].title`（与播放标题共用 `episodeDisplayTitle`）；`VideoCard`/`Detail` 可带可选 `update_label`（仅最新集完整显示名，不含前缀和后缀），未完结卡片有值时按当前语言显示「更新至 {update_label}」，否则沿用数字模板 | `src/shared/lib/episodeDisplay.ts`、`src/shared/ui/cards.tsx`、`src/features/feed/Panels.tsx`（常驻回归待核实） |
 
 新回归的追加方式：
 

@@ -192,6 +192,7 @@
     "account.untitledFavoritePost": "收藏貼文 #{0}",
     "account.unwatched": "未看完",
     "account.unwatchedEps": "未看 {0} 集",
+    "account.updatedTo": "更新至 {0}",
     "account.updatedToEp": "更新至 {0} 集",
     "account.user": "使用者 {0}",
     "account.userProfile": "使用者主頁",

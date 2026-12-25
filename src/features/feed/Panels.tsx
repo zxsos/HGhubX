@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, fmt, cover as imageCover, isMobile } from "../../shared/api/api";
 import { handleArticleClick, parseInternalVideoId, sanitizeHtml } from "../../shared/lib/html";
 import { formatTimestamp } from "../../shared/lib/time";
+import { episodeDisplayTitle } from "../../shared/lib/episodeDisplay";
 import { commentText } from "./commentText";
 import type { Comment, CommentPage, Episode } from "../../shared/api/types";
 import { useAccount, useNavigationActions, usePreferences, useSourceState, useToast } from "../../shared/model/store";
@@ -112,12 +113,17 @@ export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick
       )}
       <div ref={gridRef} className="flex-1 min-h-0 scroll-y px-4 pb-4">
         <div className={isMobile ? "grid grid-cols-4 gap-2" : "desktop-episode-grid"}>
-          {list.map((e) => (
-            <Button key={e.ep_num} aria-current={e.ep_num === current ? "true" : undefined} onClick={() => onPick(e.ep_num)}
-              className={`inline-flex items-center justify-center h-10 rounded-(--r-sm) text-[13px] font-semibold tabular-nums pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
-              {e.ep_num}
-            </Button>
-          ))}
+          {list.map((e) => {
+            const title = episodeDisplayTitle(e);
+            const label = title ?? String(e.ep_num);
+            return (
+              <Button key={e.ep_num} aria-current={e.ep_num === current ? "true" : undefined} onClick={() => onPick(e.ep_num)}
+                title={title}
+                className={`inline-flex items-center justify-center h-10 rounded-(--r-sm) ${title ? "px-1 text-[11px]" : "text-[13px]"} font-semibold tabular-nums pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
+                <span className="min-w-0 truncate">{label}</span>
+              </Button>
+            );
+          })}
         </div>
         {!episodes.length && <div className="text-center text-[12px] text-dim py-8">{tr("feed.noEpisodes")}</div>}
       </div>

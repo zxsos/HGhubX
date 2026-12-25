@@ -12,6 +12,7 @@ import { organizationEntry } from "../../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
 import { readRecentSourceIds, RECENT_SOURCES_CHANGED_EVENT, STORAGE_KEYS } from "../../shared/storage/storage";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
+import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { MediaCard, Masonry, RankRow, VirtualMediaGrid, type RankRowItem } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
 import { Empty, PosterGridSkeleton } from "../../shared/ui/ui";
@@ -459,7 +460,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         cover={item.video.cover}
         coverFallbacks={item.video.cover_fallbacks}
         score={item.video.score}
-        badge={item.video.is_finished ? tr("account.allEps", item.video.episode_count) : tr("account.updatedToEp", item.video.episode_count)}
+        badge={cardEpisodeLabel(item.video)}
         subtitle={item.video.tags?.slice(0, 2).join(" · ")}
         onOpenKey={handleOpenCrossVideoKey}
       />

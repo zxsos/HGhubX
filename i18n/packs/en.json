@@ -192,6 +192,7 @@
     "account.untitledFavoritePost": "Saved post #{0}",
     "account.unwatched": "Unwatched",
     "account.unwatchedEps": "Unwatched {0} Eps",
+    "account.updatedTo": "Updated to {0}",
     "account.updatedToEp": "Updated to Ep {0}",
     "account.user": "User {0}",
     "account.userProfile": "User Profile",
