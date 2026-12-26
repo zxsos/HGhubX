@@ -802,6 +802,13 @@ export default function PlayerPage({
   };
   const changeQuality = (next: Quality) => {
     if (next === quality || next === "hevc" && !loaded?.streams.hevc) return;
+    // HEVC that this device cannot decode must never be selected by hand either: the stream would play audio
+    // over a frozen picture without raising an error. `mediaSrc` comes from qualityPlan, so matching it keeps
+    // the manual switch consistent with the capability-guarded plan.
+    if (next === "hevc" && !canDecodeHevc() && loaded?.streams.main) {
+      setFallbackNotice(tr("tv.hevcHdUnavailableSwitchedBackTo"));
+      return;
+    }
     setSelectedQualityId(null);
     setFailedQualityIds([]);
     const nextSrc = loaded ? (next === "hevc" ? loaded.streams.hevc || loaded.streams.main : loaded.streams.main) : "";
