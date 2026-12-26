@@ -48,6 +48,10 @@ pub fn flush_kv() {
     STORE.flush_kv();
 }
 
+pub(crate) fn source_media_policy_cached(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
+    store_arc().media_policy_cached(source_id)
+}
+
 pub(crate) fn source_media_policy(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
     store_arc().media_policy_for(source_id)
 }

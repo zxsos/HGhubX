@@ -343,11 +343,16 @@ pub(crate) async fn fetch_and_decode_image(
         )
         .await;
     };
-    let sid_owned = sid.to_string();
-    let policy = tokio::task::spawn_blocking(move || crate::source::source_media_policy(&sid_owned))
-        .await
-        .ok()
-        .flatten();
+    let policy = match crate::source::source_media_policy_cached(sid) {
+        Some(p) => Some(p),
+        None => {
+            let sid_owned = sid.to_string();
+            tokio::task::spawn_blocking(move || crate::source::source_media_policy(&sid_owned))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
     let (base_origin, image_headers, image_decrypt) = match policy {
         Some(p) => (
             p.default_origin.clone(),

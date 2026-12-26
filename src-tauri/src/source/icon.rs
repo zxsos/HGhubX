@@ -106,15 +106,8 @@ fn disk_path_for(origin: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{}.json", origin_hash_hex(origin))))
 }
 
-fn read_cached_entry(origin: &str, now: u64) -> Option<MemIconEntry> {
-    if let Ok(guard) = MEM_CACHE.read() {
-        if let Some(entry) = guard.get(origin) {
-            if entry.is_fresh(now) {
-                return Some(entry.clone());
-            }
-        }
-    }
-    let path = disk_path_for(origin)?;
+fn read_disk_entry(dir: &Path, origin: &str, now: u64) -> Option<MemIconEntry> {
+    let path = dir.join(format!("{}.json", origin_hash_hex(origin)));
     let bytes = fs::read(path).ok()?;
     let disk: DiskIconEntry = serde_json::from_slice(&bytes).ok()?;
     let data_uri = if disk.status == "ok" {
@@ -126,9 +119,19 @@ fn read_cached_entry(origin: &str, now: u64) -> Option<MemIconEntry> {
         data_uri,
         fetched_at_unix: disk.fetched_at_unix,
     };
-    if !entry.is_fresh(now) {
-        return None;
+    entry.is_fresh(now).then_some(entry)
+}
+
+fn read_cached_entry(origin: &str, now: u64) -> Option<MemIconEntry> {
+    if let Ok(guard) = MEM_CACHE.read() {
+        if let Some(entry) = guard.get(origin) {
+            if entry.is_fresh(now) {
+                return Some(entry.clone());
+            }
+        }
     }
+    let dir = ICON_DIR.read().ok()?.clone()?;
+    let entry = read_disk_entry(&dir, origin, now)?;
     if let Ok(mut guard) = MEM_CACHE.write() {
         guard.insert(origin.to_string(), entry.clone());
     }
@@ -490,32 +493,114 @@ async fn resolve_origin_icon(origin: String, force: bool) -> Option<String> {
 #[tauri::command]
 pub async fn source_icons_cached(source_ids: Vec<String>) -> HashMap<String, String> {
     let store = super::store_arc();
-    let pairs: Vec<(String, String)> = source_ids
+    let capped: Vec<String> = source_ids.into_iter().take(MAX_BATCH_IDS).collect();
+    if capped.is_empty() {
+        return HashMap::new();
+    }
+    let pairs: Vec<(String, String)> = store
+        .origins_for_batch(&capped)
         .into_iter()
-        .take(MAX_BATCH_IDS)
-        .filter_map(|id| {
-            let origins = store.origins_for(&id)?;
-            let origin = primary_origin(&origins)?;
-            Some((id, origin))
-        })
+        .filter_map(|(id, origins)| Some((id, primary_origin(&origins)?)))
         .collect();
     if pairs.is_empty() {
         return HashMap::new();
     }
-    tokio::task::spawn_blocking(move || {
-        let now = now_unix();
-        let mut out = HashMap::new();
+
+    let now = now_unix();
+    let mut out = HashMap::new();
+    let mut miss_by_origin: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(guard) = MEM_CACHE.read() {
         for (id, origin) in pairs {
-            if let Some(entry) = read_cached_entry(&origin, now) {
-                if let Some(uri) = entry.data_uri {
-                    out.insert(id, uri);
+            if let Some(entry) = guard.get(&origin) {
+                if entry.is_fresh(now) {
+                    if let Some(uri) = &entry.data_uri {
+                        out.insert(id, uri.clone());
+                    }
+                    continue;
+                }
+            }
+            miss_by_origin.entry(origin).or_default().push(id);
+        }
+    } else {
+        for (id, origin) in pairs {
+            miss_by_origin.entry(origin).or_default().push(id);
+        }
+    }
+    if miss_by_origin.is_empty() {
+        return out;
+    }
+    let Some(dir) = ICON_DIR.read().ok().and_then(|g| g.clone()) else {
+        return out;
+    };
+
+    let disk_hits = tokio::task::spawn_blocking(move || {
+        let origins: Vec<String> = miss_by_origin.keys().cloned().collect();
+        let loaded: Vec<(String, Option<MemIconEntry>)> = if origins.len() < 8 {
+            origins
+                .into_iter()
+                .map(|origin| {
+                    let entry = read_disk_entry(&dir, &origin, now);
+                    (origin, entry)
+                })
+                .collect()
+        } else {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 4)
+                .min(origins.len());
+            let chunk_size = origins.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in origins.chunks(chunk_size) {
+                    let dir_ref = &dir;
+                    handles.push(scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|origin| (origin.clone(), read_disk_entry(dir_ref, origin, now)))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                let mut merged = Vec::with_capacity(origins.len());
+                for handle in handles {
+                    if let Ok(part) = handle.join() {
+                        merged.extend(part);
+                    }
+                }
+                merged
+            })
+        };
+
+        let mut fresh_entries = Vec::new();
+        let mut resolved = Vec::new();
+        for (origin, entry_opt) in loaded {
+            if let Some(entry) = entry_opt {
+                if let Some(uri) = &entry.data_uri {
+                    if let Some(ids) = miss_by_origin.get(&origin) {
+                        for id in ids {
+                            resolved.push((id.clone(), uri.clone()));
+                        }
+                    }
+                }
+                fresh_entries.push((origin, entry));
+            }
+        }
+        if !fresh_entries.is_empty() {
+            if let Ok(mut guard) = MEM_CACHE.write() {
+                for (origin, entry) in fresh_entries {
+                    guard.insert(origin, entry);
                 }
             }
         }
-        out
+        resolved
     })
     .await
-    .unwrap_or_default()
+    .unwrap_or_default();
+
+    for (id, uri) in disk_hits {
+        out.insert(id, uri);
+    }
+    out
 }
 
 /// Fetch or return disk-cached website favicon for an installed video source.
