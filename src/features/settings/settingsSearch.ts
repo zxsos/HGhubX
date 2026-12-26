@@ -72,11 +72,13 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.backgroundPlay"),
       N_("settings.skipIntro"),
       N_("settings.skipOutro"),
+      N_("sleepTimer.title"),
+      N_("sleepTimer.afterEpisode"),
       N_("settings.autoHideIdlePlaybackControls"),
       N_("settings.fadeTransparency"),
       N_("danmaku.title"),
     ],
-    raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕"],
+    raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕", "定时退出", "睡眠定时", "定时关闭", "sleep timer", "timer"],
   },
   content: {
     localized: [

@@ -34,6 +34,16 @@ import type { TvContent, TvProgress } from "./model";
 import { focusElement, registerModalElement, useRemoteScope } from "./remote";
 import { TvModal, useTvLanCookieSync } from "./ui";
 import { TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
+import {
+  clearSleepTimer,
+  consumeSleepTimerEpisodeEnd,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  useSleepTimer,
+} from "../shared/model/sleepTimer";
 import { detailContent, failureMessage, playStreams, postParts, resolveTvResume, videoParts, type TvPart, type TvStreams } from "./player/content";
 import { isDemoOfflineSource } from "../shared/lib/demoSource";
 import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
@@ -248,6 +258,7 @@ export default function PlayerPage({
   onPreferencesChange,
 }: Props) {
   const { activeSource } = useTvSource();
+  const sleep = useSleepTimer();
   const { notifySyncNotice } = useTvActions();
   const openLanCookieSync = useTvLanCookieSync();
   const preferences = useContentPreferences();
@@ -742,6 +753,10 @@ export default function PlayerPage({
     endedSession.current = token;
     clock.current.seconds = clock.current.duration || clock.current.seconds;
     persist(true); setPlaying(false); setWaiting(false); interact();
+    if (consumeSleepTimerEpisodeEnd()) {
+      wanted.current = false;
+      return;
+    }
     const index = loaded!.parts.findIndex(candidate => candidate.id === part);
     const next = loaded!.parts[index + 1];
     if (next && autoNext) { pendingNotice.current = notice; changePart(next.id); }
@@ -1116,10 +1131,15 @@ export default function PlayerPage({
             <div className="tv-player-heading">
               <h1>{item.title}</h1>
               <span>{partLabel}</span>
-              {(rate !== 1 || qualityBadgeLabel || hasSkipBadge) && (
+              {(rate !== 1 || qualityBadgeLabel || hasSkipBadge || sleep.mode !== "off") && (
                 <div className="tv-player-status-badges">
                   {rate !== 1 && <span className="tv-player-badge">{rate}×</span>}
                   {qualityBadgeLabel && <span className="tv-player-badge">{qualityBadgeLabel}</span>}
+                  {sleep.mode !== "off" && (
+                    <span className="tv-player-badge">
+                      {tr("sleepTimer.title")} · {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
+                    </span>
+                  )}
                   {hasSkipBadge && (
                     <span className="tv-player-skip-pill">
                       {skipIntroSecs > 0 && autoNext && nextExists && skipOutroSecs > 0
@@ -1266,6 +1286,35 @@ export default function PlayerPage({
                 {videoFitLabel(value)}
               </button>
             ))}
+          </div>
+          <h3 id="player-sleep-heading">
+            {tr("sleepTimer.title")}
+            {sleep.mode !== "off"
+              ? ` · ${sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisode")}`
+              : ""}
+          </h3>
+          <div data-tv-region="player-sleep" role="group" aria-labelledby="player-sleep-heading" className="tv-player-options-row">
+            <button data-tv-focus="player:sleep:off" aria-pressed={sleep.mode === "off"} onClick={() => { clearSleepTimer(); interact(); }}>
+              {tr("common.off")}
+            </button>
+            <button data-tv-focus="player:sleep:episode" aria-pressed={sleep.mode === "episode"} onClick={() => { setSleepTimerEndOfEpisode(); interact(); }}>
+              {tr("sleepTimer.afterEpisode")}
+            </button>
+            {SLEEP_TIMER_PRESETS.map(mins => (
+              <button
+                key={mins}
+                data-tv-focus={`player:sleep:${mins}`}
+                aria-pressed={sleep.mode === "countdown" && sleep.durationMinutes === mins}
+                onClick={() => { setSleepTimerMinutes(mins); interact(); }}
+              >
+                {tr("sleepTimer.minutes", mins)}
+              </button>
+            ))}
+            {sleep.mode === "countdown" && (
+              <button data-tv-focus="player:sleep:extend" onClick={() => { extendSleepTimer(15); interact(); }}>
+                {tr("sleepTimer.extend15")}
+              </button>
+            )}
           </div>
           <div data-tv-region="player-options-actions" className="tv-player-options-row">
             <button data-tv-focus="player:favorite" aria-pressed={favorite} disabled={!loaded || favoritePending} onClick={() => void toggleFavorite()}>

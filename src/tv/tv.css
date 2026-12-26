@@ -2672,3 +2672,18 @@ html[data-legacy-flex-gap] .tv-lan-pull-view > * + * { margin-top: .65rem; }
 }
 .tv-season-row > * + *, .tv-season-search > * + * { margin-left: .8rem; }
 .tv-season-search input { padding: .7rem; border-radius: .6rem; color: inherit; background: #ffffff18; }
+.tv-sleep-notice {
+  position: fixed;
+  right: 2.4rem;
+  bottom: 2.2rem;
+  z-index: 420;
+  padding: .65rem 1.15rem;
+  border-radius: 999px;
+  background: rgba(16, 19, 27, .94);
+  border: 1px solid rgba(255, 255, 255, .18);
+  color: #f4f6fa;
+  font-size: .95rem;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+  pointer-events: none;
+}

@@ -1657,6 +1657,14 @@ html.theme-light .source-switch-badge.tone-sky { background:#e0f2fe; color:#0369
 html.theme-light .source-switch-badge.tone-violet { background:#ede9fe; color:#6d28d9; border-color:rgb(109 40 217 / .16); }
 html.theme-light .source-switch-badge.tone-rose { background:#ffe4e6; color:#be123c; border-color:rgb(190 18 60 / .16); }
 
+.sleep-timer-live-pill {
+  display:inline-flex; align-items:center; justify-content:center;
+  height:20px; padding:0 7px; border-radius:999px;
+  background:var(--p-pc); color:var(--p-on-pc);
+  border:1px solid color-mix(in srgb,var(--p-accent) 34%,transparent);
+  font-size:11px; font-weight:var(--hg-fw-700, 700); font-variant-numeric:tabular-nums;
+  line-height:1; white-space:nowrap; flex-shrink:0;
+}
 @media (prefers-reduced-transparency:reduce),(prefers-contrast:more) {
   .category-hero-ambient { display:none; }
 }

@@ -31,6 +31,11 @@ import type {
 } from "../../shared/model/store";
 import { disposeBalanceVolume, setBalanceVolume } from "./balanceVolume";
 import type { HlsQualityLevel } from "./qualityPolicy";
+import {
+  consumeSleepTimerEpisodeEnd,
+  getSleepTimerSnapshot,
+  SLEEP_TIMER_FIRED_EVENT,
+} from "../../shared/model/sleepTimer";
 import { tr } from "../../shared/i18n";
 import { DanmakuCanvas, type DanmakuCanvasProps } from "../danmaku/DanmakuCanvas";
 import type { VideoFit } from "./videoFit";
@@ -815,6 +820,18 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   const activity = usePlaybackActivity(videoRef, hlsRef, { active, autoPlay, src, trace, backgroundPlay, beforePlay: prepareUnmutedPlay });
   const activityRef = useRef(activity);
   activityRef.current = activity;
+  useEffect(() => {
+    const onSleepFired = () => {
+      setOutroCountdown(null);
+      activityRef.current.pause("sleep_timer");
+      const hls = hlsRef.current;
+      if (hls?.levels.length) {
+        try { hls.stopLoad(); } catch { /* ignore */ }
+      }
+    };
+    window.addEventListener(SLEEP_TIMER_FIRED_EVENT, onSleepFired);
+    return () => window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, onSleepFired);
+  }, []);
   const effectiveIdleSuspended = idleSuspended && !active;
   const suspendReason = pageCovered
     ? "page_covered"
@@ -1879,14 +1896,30 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     } catch { /* ignore */ }
   };
 
+  const handlePlaybackEnded = () => {
+    if (consumeSleepTimerEpisodeEnd()) {
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        try { v.pause(); } catch { /* ignore */ }
+      }
+      setOutroCountdown(null);
+      schedulePauseStop();
+      onPause?.();
+      return;
+    }
+    onEnded?.();
+  };
+
   const finishOutroSkip = (immediate = false) => {
     const v = videoRef.current;
     setOutroCountdown(null);
     if (!v || v.paused || !activity.isActive() || nearEndFiredRef.current) return;
     nearEndFiredRef.current = true;
     trace("skip.outro", { time: v.currentTime, duration: v.duration, outro: skipPrefsRef.current.outro, immediate });
-    onToastRef.current?.(tr("player.skippedOutroPlayingNextEpisode"), "info", "playback-skip");
-    onEnded?.();
+    if (getSleepTimerSnapshot().mode !== "episode") {
+      onToastRef.current?.(tr("player.skippedOutroPlayingNextEpisode"), "info", "playback-skip");
+    }
+    handlePlaybackEnded();
   };
 
   useEffect(() => {
@@ -2010,7 +2043,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集；排除滞后或亚秒级伪时长防首帧连跳）
           if (!v.paused && activity.isActive() && Number.isFinite(d) && d > 1 && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
             nearEndFiredRef.current = true;
-            onEnded?.();
+            handlePlaybackEnded();
           }
         }}
         onLoadedMetadata={(e) => {
@@ -2126,7 +2159,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           clearStallWatchdog(true);
           syncGapController(undefined, e.target as HTMLVideoElement);
           schedulePauseStop();
-          if (activity.isActive()) onEnded?.();
+          if (activity.isActive()) handlePlaybackEnded();
         }}
         onError={handleVideoError}
       />

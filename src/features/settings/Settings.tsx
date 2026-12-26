@@ -38,7 +38,9 @@ import { isNativePipSupported } from "../playback/nativePip";
 import { PLAYBACK_RATES } from "../playback/playbackRates";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
 import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
+import SleepTimerSetting from "./SleepTimerSetting";
 import DanmakuSettings from "../danmaku/DanmakuSettings";
+import { formatSleepRemaining, useSleepTimer } from "../../shared/model/sleepTimer";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -144,6 +146,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const covered = useContext(PageCoveredContext);
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
+  const sleepTimer = useSleepTimer();
   const boldText = useBoldText();
   const {
     theme, themePreference, setTheme,
@@ -418,6 +421,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const hasBalanceVolume = isBalanceVolumeSupported();
   const hasAutoPip = isNativePipSupported();
   const playbackSummary = [
+    sleepTimer.mode === "countdown"
+      ? `${tr("sleepTimer.title")} ${formatSleepRemaining(sleepTimer.remainingMs)}`
+      : sleepTimer.mode === "episode"
+        ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisodeShort")}`
+        : false,
     playbackRate !== 1 && tr("feed.speedXWithValue", playbackRate),
     preferHevc && tr("feed.preferHd"),
     backgroundPlay && tr("settings.backgroundPlay"),
@@ -918,6 +926,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={autoPip} onChange={setAutoPip} label={tr("settings.autoPip")} />
             </div>}
+            <SleepTimerSetting />
             {isPictureEnhanceSupported() && <PictureEnhanceSetting />}
             {isAmbientGlowSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><ISun size={16} /></span>

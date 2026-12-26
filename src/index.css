@@ -553,6 +553,30 @@ html.theme-light .plat-macos .win-main {
 .player-quality-btn { padding: 0 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .player-line-btn { gap: 5px; padding: 0 10px; font-size: 12px; font-weight: var(--hg-fw-600, 600); white-space: nowrap; }
 .player-line-btn-label { line-height: 1; }
+.player-sleep-btn { gap: 5px; padding: 0 9px; font-size: 12px; font-weight: var(--hg-fw-600, 600); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.player-sleep-btn-label { line-height: 1; }
+.player-sleep-menu { width: 196px; }
+.player-sleep-extend-btn.ios-button {
+  min-height: 24px !important; height: 24px; padding: 0 8px; border-radius: 999px;
+  background: rgb(255 110 102 / .18); color: #ff9d97; font-size: 11px; font-weight: var(--hg-fw-650, 650);
+}
+.player-sleep-extend-btn.ios-button:hover { background: rgb(255 110 102 / .28); color: #fff; }
+.player-sleep-custom {
+  display: flex; align-items: center; gap: 6px; padding: 6px 4px 2px; margin-top: 4px;
+  border-top: 1px solid rgb(255 255 255 / .10);
+}
+.player-sleep-custom-input.ios-input {
+  flex: 1; min-width: 0; min-height: 30px !important; height: 30px; padding: 0 9px !important;
+  border-radius: 10px !important; border: 1px solid rgb(255 255 255 / .14);
+  background: rgb(255 255 255 / .08); color: #f4f6fa; font-size: 12px !important; box-shadow: none;
+}
+.player-sleep-custom-input.ios-input::placeholder { color: rgb(220 229 245 / .68); }
+.player-sleep-custom-apply.ios-button {
+  flex: none; min-height: 30px !important; height: 30px; padding: 0 11px !important;
+  border-radius: 10px !important; background: var(--p-accent); color: #fff;
+  font-size: 12px !important; font-weight: var(--hg-fw-650, 650);
+}
+.player-sleep-custom-apply.ios-button:disabled { opacity: .62; background: rgb(255 255 255 / .14); color: rgb(220 229 245 / .82); }
 .player-popover-menu {
   padding: 6px; border-radius: 16px;
   background: rgb(15 18 25 / .97); border: 1px solid rgb(224 234 252 / .14);

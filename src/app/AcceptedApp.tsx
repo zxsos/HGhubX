@@ -13,6 +13,7 @@ import { watchUpdateChecks } from "../shared/lib/updateSchedule";
 import { tr, useLocale } from "../shared/i18n";
 import { syncNativeVerifyTitle } from "../shared/lib/systemTheme";
 import BrowserVerifyOverlay from "../shared/ui/BrowserVerifyOverlay";
+import SleepTimerHost from "../shared/ui/SleepTimerHost";
 import { ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
@@ -281,6 +282,7 @@ function SourceGate() {
         clearFile={clearPendingSourceFile}
         onImported={refreshSourceState}
       />
+      <SleepTimerHost />
       <LazyOledBurnInGuard />
       {!isMobile && <BrowserVerifyOverlay />}
     </>
