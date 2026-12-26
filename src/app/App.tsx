@@ -360,43 +360,89 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     const lastTop = new WeakMap<HTMLElement, number>();
     let dir = 0;
     let acc = 0;
-    const onScroll = (event: Event) => {
-      if (dragRef.current?.dragging) return;
-      if (document.querySelector(".ios-overlay.is-open")) return;
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      if (target.closest(".ios-overlay")) return;
-      if (!target.closest("[data-tab-pane].ios-tab-active")) return;
+    let rafId = 0;
+    let pendingTarget: HTMLElement | null = null;
+    let cachedTarget: HTMLElement | null = null;
+    let cachedPane: Element | null = null;
+
+    const isHorizontalTarget = (el: HTMLElement) => {
+      const cls = el.classList;
+      return (
+        cls.contains("scroll-x")
+        || cls.contains("ios-shelf-rail")
+        || cls.contains("ios-channel-tab-strip")
+        || cls.contains("ios-category-links")
+      );
+    };
+
+    const resolveActiveScroller = (target: HTMLElement) => {
+      if (target === cachedTarget && cachedTarget.isConnected && cachedPane?.classList.contains("ios-tab-active")) {
+        return true;
+      }
+      if (target.closest(".ios-overlay")) return false;
+      const pane = target.closest("[data-tab-pane].ios-tab-active");
+      if (!pane) return false;
+      cachedTarget = target;
+      cachedPane = pane;
+      return true;
+    };
+
+    const processScroll = () => {
+      rafId = 0;
+      const target = pendingTarget;
+      pendingTarget = null;
+      if (!target || !target.isConnected || dragRef.current?.dragging) return;
+      if (!resolveActiveScroller(target)) return;
       if (target.scrollHeight <= target.clientHeight + 80) return;
       const y = target.scrollTop;
       const prev = lastTop.get(target);
       lastTop.set(target, y);
       if (prev === undefined) return;
       const dy = y - prev;
+      let nextShrunk: boolean | null = null;
       if (y <= 24) {
         dir = 0;
         acc = 0;
-        if (shrunkRef.current) setShrunk(false);
-        return;
-      }
-      if (dy > 0) {
+        if (shrunkRef.current) nextShrunk = false;
+      } else if (dy > 0) {
         if (dir !== 1) { dir = 1; acc = 0; }
         acc += dy;
         if (y >= 72 && acc >= 28) {
           acc = 0;
-          if (!shrunkRef.current) setShrunk(true);
+          if (!shrunkRef.current) nextShrunk = true;
         }
       } else if (dy < 0) {
         if (dir !== -1) { dir = -1; acc = 0; }
         acc += -dy;
         if (acc >= 24) {
           acc = 0;
-          if (shrunkRef.current) setShrunk(false);
+          if (shrunkRef.current) nextShrunk = false;
         }
       }
+      if (nextShrunk !== null && !document.querySelector(".ios-overlay.is-open")) {
+        setShrunk(nextShrunk);
+      }
     };
+
+    const onScroll = (event: Event) => {
+      if (dragRef.current?.dragging) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || isHorizontalTarget(target)) return;
+      pendingTarget = target;
+      if (!rafId) rafId = window.requestAnimationFrame(processScroll);
+    };
+
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => document.removeEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("scroll", onScroll, true);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      pendingTarget = null;
+      cachedTarget = null;
+      cachedPane = null;
+    };
   }, [shrinkEligible]);
 
   useLayoutEffect(() => {

@@ -29,6 +29,7 @@ import { LanHandoffIcon } from "../settings/lan/lanIcons";
 import { buildPostsCacheScope, fetchCachedPostCategoryPage1 } from "./postsCache";
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
+const getPostItemKey = (post: Post) => post.id;
 
 /* ================= 帖子列表 ================= */
 function showPostCategory(category: PostCategory) {
@@ -44,6 +45,9 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
   const sourceRev = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
   const postsCacheScope = buildPostsCacheScope(sourceRev, accountScope, lineEpoch);
   const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
+  const renderPostCard = useCallback((p: Post) => (
+    <MediaCard itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
+  ), [handleOpenPost]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [searching, setSearching] = useState(false);
@@ -118,6 +122,16 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
     },
   });
 
+  const renderPostsGrid = useCallback((visible: Post[]) => (
+    <VirtualMediaGrid
+      items={visible}
+      wide={wide}
+      scopeKey={`posts:${selectedRoute}`}
+      getKey={getPostItemKey}
+      renderItem={renderPostCard}
+    />
+  ), [wide, selectedRoute, renderPostCard]);
+
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
@@ -159,17 +173,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : !categoriesReady ? (
           <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} action={tr("common.refresh")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : items.length ? (
-          <FilteredContent items={items} scopeKey="posts">{visible => (
-          <VirtualMediaGrid
-            items={visible}
-            wide={wide}
-            scopeKey={`posts:${selectedRoute}`}
-            getKey={(p) => p.id}
-            renderItem={(p) => (
-              <MediaCard itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
-            )}
-          />
-          )}</FilteredContent>
+          <FilteredContent items={items} scopeKey="posts">{renderPostsGrid}</FilteredContent>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err ? (

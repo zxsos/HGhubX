@@ -1,6 +1,6 @@
 import { Button, Form, Input, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import { isPostCard, isPostsOnlyCapabilities, shouldDefaultSearchToPosts } from "../../shared/api/cardKind";
 import { isSiteAccessError } from "../../shared/api/errorFormat";
@@ -121,6 +121,14 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const [submitted, setSubmitted] = useState("");
   const [tab, setTab] = useState<"video" | "post">(() => defaultTab);
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
+  const handleSearchScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (scrolledRef.current !== next) {
+      scrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
   const results = useSearchResults();
   const { result, request, loading, error: err } = results;
   const items = result?.kind === "video" ? result.items as VideoCard[] : [];
@@ -543,7 +551,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         )}
       </div>
 
-      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
+      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={handleSearchScroll} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         {!querying ? (
           <>
             {capabilities.catalog.rankings && (
@@ -780,6 +788,14 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
   const showBack = isMobile || stack.length > 1;
   const [tab, setTab] = useState<RankKind>("hot");
   const [scrolled, setScrolled] = useState(false);
+  const rankScrolledRef = useRef(false);
+  const handleRankScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (rankScrolledRef.current !== next) {
+      rankScrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
   const pageRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { state: { items, loading, error: err }, refresh } = useRankings(rankScope, tab, active);
@@ -835,7 +851,7 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
         </div>
       )}
 
-      <div ref={scrollRef} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className="flex-1 scroll-y pt-3.5 pb-8">
+      <div ref={scrollRef} onScroll={handleRankScroll} className="flex-1 scroll-y pt-3.5 pb-8">
         {err && (
           <div role="alert" className="mb-3 space-y-2 text-[13px] text-danger">
             <div className="flex flex-wrap items-center gap-2">

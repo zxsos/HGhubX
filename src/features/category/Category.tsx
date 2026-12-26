@@ -1,6 +1,6 @@
 import { Button } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from "react";
 import { api, catalogSortDefaultKey, fmt, isMobile, type CatalogPreview, type CatalogSort } from "../../shared/api/api";
 import { cardIdentityKey } from "../../shared/api/cardKind";
 import { isSiteAccessError, isSiteVerificationRequired } from "../../shared/api/errorFormat";
@@ -134,6 +134,131 @@ const ChannelVideoRowShelf = memo(function ChannelVideoRowShelf({ label, active,
         <RowCard key={cardIdentityKey(v)} v={v} fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined} onOpenVideo={handleOpenVideo} />
       ))}
     </ShelfRow>
+  );
+});
+
+const ChannelPostRowShelf = memo(function ChannelPostRowShelf({ label, active, visible, channelIndex, onOpenPost }: {
+  label: string;
+  active: boolean;
+  visible: Post[];
+  channelIndex: number;
+  onOpenPost: (id: number) => void;
+}) {
+  return (
+    <ShelfRow label={label} active={active} itemCount={visible.length}>
+      {visible.map((post, idx) => (
+        <div key={post.id} className="ios-row-card">
+          <MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
+            fetchPriority={channelIndex >= 2 || idx >= 4 ? "low" : undefined}
+            subtitle={tr("common.views", fmt(post.hot))} onOpenId={onOpenPost} />
+        </div>
+      ))}
+    </ShelfRow>
+  );
+});
+
+const CategoryChannelSection = memo(function CategoryChannelSection({
+  channel,
+  channelIndex,
+  preview,
+  deferred,
+  paused,
+  previewScope,
+  wide,
+  active,
+  canRankings,
+  onLoadPreview,
+  onOpenPost,
+  push,
+  setShelfNode,
+  isDefaultPosts = false,
+}: {
+  channel: ResolvedChannel;
+  channelIndex: number;
+  preview?: PreviewEntry;
+  deferred: boolean;
+  paused: boolean;
+  previewScope: string;
+  wide: boolean;
+  active: boolean;
+  canRankings: boolean;
+  onLoadPreview: (key: string, ch?: ResolvedChannel) => Promise<void>;
+  onOpenPost: (id: number) => void;
+  push: ReturnType<typeof useNavigationActions>["push"];
+  setShelfNode: (key: string, node: HTMLElement | null) => void;
+  isDefaultPosts?: boolean;
+}) {
+  const ChannelIcon = channel.Icon;
+  const setSectionRef = useCallback((el: HTMLElement | null) => {
+    setShelfNode(channel.id, el);
+  }, [setShelfNode, channel.id]);
+  const handleRetry = useCallback(() => {
+    void onLoadPreview(channel.id, isDefaultPosts ? undefined : channel);
+  }, [onLoadPreview, channel, isDefaultPosts]);
+  const handleOpenAll = useCallback(() => {
+    if (channel.kind === "post") {
+      push({ kind: "posts" });
+      return;
+    }
+    if (channel.preview?.moreKind === "ranks" && canRankings) {
+      push({ kind: "ranks" });
+      return;
+    }
+    push({
+      kind: "channel",
+      cate: channel.preview?.moreCate?.trim() || channel.id,
+      name: channel.preview?.moreName?.trim() || channel.label,
+    });
+  }, [channel, canRankings, push]);
+  const postShelfLabel = isDefaultPosts ? tr("category.postsPreview") : tr("category.contentPreview", channel.label);
+  const videoShelfLabel = tr("category.videoPreview", channel.label);
+  const renderPostShelf = useCallback((visible: Post[]) => (
+    <ChannelPostRowShelf label={postShelfLabel} active={active} visible={visible} channelIndex={channelIndex} onOpenPost={onOpenPost} />
+  ), [postShelfLabel, active, channelIndex, onOpenPost]);
+  const renderVideoShelf = useCallback((visible: VideoCard[]) => (
+    <ChannelVideoRowShelf label={videoShelfLabel} active={active} visible={visible} channelIndex={channelIndex} title={channel.label} push={push} />
+  ), [videoShelfLabel, active, channelIndex, channel.label, push]);
+
+  const loadingPreview = preview?.loading !== false;
+  const verification = !paused && isSiteAccessError(preview?.error) && (
+    <ErrorRecoveryActions siteAccessOnly compact error={preview?.error}
+      onRetry={handleRetry} recoveryKey={JSON.stringify([previewScope, channel.id])}
+      className="mb-2 justify-start" />
+  );
+  const sectionClass = isDefaultPosts ? "mb-5 a-rise" : "mb-6 a-rise";
+  const sectionStyle = isDefaultPosts ? undefined : { animationDelay: `${Math.min(channelIndex * 50, 300)}ms` };
+
+  if (channel.kind === "post") {
+    const list = preview?.posts || [];
+    return (
+      <section ref={setSectionRef} data-channel-shelf={channel.id} aria-label={channel.label} className={sectionClass} style={sectionStyle}>
+        <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={channel.label} onOpenAll={handleOpenAll} />
+        {verification}
+        {!list.length && deferred ? null : !list.length && loadingPreview ? (
+          <ShelfSkeleton count={wide ? 7 : 4} />
+        ) : !list.length ? (
+          <PreviewStatus name={channel.label} error={preview?.error} onRetry={paused ? undefined : handleRetry} />
+        ) : (
+          <FilteredContent items={list} scopeKey={isDefaultPosts ? "posts" : `posts:${channel.id}`}>{renderPostShelf}</FilteredContent>
+        )}
+      </section>
+    );
+  }
+  const list = preview?.videos || [];
+  return (
+    <section ref={setSectionRef} data-channel-shelf={channel.id} aria-label={channel.label} className={sectionClass} style={sectionStyle}>
+      <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={channel.label}
+        allLabel={channel.preview?.moreLabel?.trim() || undefined}
+        onOpenAll={handleOpenAll} />
+      {verification}
+      {!list.length && deferred ? null : !list.length && loadingPreview ? (
+        <ShelfSkeleton count={wide ? 7 : 4} />
+      ) : !list.length ? (
+        <PreviewStatus name={channel.label} error={preview?.error} onRetry={paused ? undefined : handleRetry} />
+      ) : (
+        <FilteredContent items={list} scopeKey={channel.id}>{renderVideoShelf}</FilteredContent>
+      )}
+    </section>
   );
 });
 
@@ -401,6 +526,14 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
   const handleOpenHeroVideo = useCallback((v: VideoCard, list: VideoCard[]) => {
     push(buildCardOpenPage(v, list, heroChannel?.label || tr("category.discover")));
   }, [push, heroChannel?.label]);
+  const renderHeroCarousel = useCallback((visible: VideoCard[]) => (
+    <CategoryHeroCarousel items={visible} loading={false} onOpenVideo={handleOpenHeroVideo} />
+  ), [handleOpenHeroVideo]);
+  const postsChannelLabel = tr("category.posts");
+  const defaultPostsChannel = useMemo<ResolvedChannel>(
+    () => ({ id: "__posts__", label: postsChannelLabel, kind: "post", Icon: IFlame }),
+    [postsChannelLabel],
+  );
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
   const shortcutCount = declaredShortcuts.length
     + (capabilities.catalog.topics ? 1 : 0)
@@ -408,7 +541,15 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     + (capabilities.catalog.authors ? 1 : 0);
   const hasShortcuts = shortcutCount > 0;
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const handleCategoryScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (scrolledRef.current !== next) {
+      scrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -435,16 +576,10 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         </div>
       )}
 
-      <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-1`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+      <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-1`} onScroll={handleCategoryScroll}>
         {heroChannel && heroVideos.length >= 3 && (
           <FilteredContent items={heroVideos} scopeKey={`hero:${heroChannel.id}`}>
-            {(visible) => (
-              <CategoryHeroCarousel
-                items={visible}
-                loading={false}
-                onOpenVideo={handleOpenHeroVideo}
-              />
-            )}
+            {renderHeroCarousel}
           </FilteredContent>
         )}
 
@@ -495,84 +630,44 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         )}
 
         {channels.map((c, ci) => {
-          const ChannelIcon = c.Icon;
           const preview = previewFor(c.id);
-          const loadingPreview = preview?.loading !== false;
-          const deferred = isDeferred(c.id, preview);
-          const verification = !paused && isSiteAccessError(preview?.error) && (
-            <ErrorRecoveryActions siteAccessOnly compact error={preview?.error}
-              onRetry={() => void loadPreview(c.id, c)} recoveryKey={JSON.stringify([previewScope, c.id])}
-              className="mb-2 justify-start" />
-          );
-          if (c.kind === "post") {
-            const list = preview?.posts || [];
-            return (
-              <section key={c.id} ref={(el) => setShelfNode(c.id, el)} data-channel-shelf={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
-                <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
-                  onOpenAll={() => push({ kind: "posts" })} />
-                {verification}
-                {!list.length && deferred ? null : !list.length && loadingPreview ? (
-                  <ShelfSkeleton count={wide ? 7 : 4} />
-                ) : !list.length ? (
-                  <PreviewStatus name={c.label} error={preview?.error} onRetry={paused ? undefined : () => void loadPreview(c.id, c)} />
-                ) : (
-                  <FilteredContent items={list} scopeKey={`posts:${c.id}`}>{visible => <ShelfRow label={tr("category.contentPreview", c.label)} active={active} itemCount={visible.length}>
-                    {visible.map((post, idx) => (
-                      <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
-                        fetchPriority={ci >= 2 || idx >= 4 ? "low" : undefined}
-                        subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
-                    ))}
-                  </ShelfRow>}</FilteredContent>
-                )}
-              </section>
-            );
-          }
-          const list = preview?.videos || [];
           return (
-            <section key={c.id} ref={(el) => setShelfNode(c.id, el)} data-channel-shelf={c.id} aria-label={c.label} className="mb-6 a-rise" style={{ animationDelay: `${Math.min(ci * 50, 300)}ms` }}>
-              <ChannelHeading icon={<ChannelIcon size={18} strokeWidth={1.9} />} label={c.label}
-                allLabel={c.preview?.moreLabel?.trim() || undefined}
-                onOpenAll={() => c.preview?.moreKind === "ranks" && capabilities.catalog.rankings
-                  ? push({ kind: "ranks" })
-                  : push({ kind: "channel", cate: c.preview?.moreCate?.trim() || c.id, name: c.preview?.moreName?.trim() || c.label })} />
-              {verification}
-              {!list.length && deferred ? null : !list.length && loadingPreview ? (
-                <ShelfSkeleton count={wide ? 7 : 4} />
-              ) : !list.length ? (
-                <PreviewStatus name={c.label} error={preview?.error} onRetry={paused ? undefined : () => void loadPreview(c.id, c)} />
-              ) : (
-                <FilteredContent items={list} scopeKey={c.id}>{visible => (
-                  <ChannelVideoRowShelf label={tr("category.videoPreview", c.label)} active={active} visible={visible} channelIndex={ci} title={c.label} push={push} />
-                )}</FilteredContent>
-              )}
-            </section>
+            <CategoryChannelSection
+              key={c.id}
+              channel={c}
+              channelIndex={ci}
+              preview={preview}
+              deferred={isDeferred(c.id, preview)}
+              paused={paused}
+              previewScope={previewScope}
+              wide={wide}
+              active={active}
+              canRankings={capabilities.catalog.rankings}
+              onLoadPreview={loadPreview}
+              onOpenPost={handleOpenPost}
+              push={push}
+              setShelfNode={setShelfNode}
+            />
           );
         })}
 
         {showDefaultPosts && (
-          <section ref={(el) => setShelfNode("__posts__", el)} data-channel-shelf="__posts__" aria-label={tr("category.posts")} className="mb-5 a-rise">
-            <ChannelHeading icon={<IFlame size={18} strokeWidth={1.9} />} label={tr("category.posts")}
-              onOpenAll={() => push({ kind: "posts" })} />
-            {!paused && isSiteAccessError(defaultPostPreview?.error) && (
-              <ErrorRecoveryActions siteAccessOnly compact error={defaultPostPreview?.error}
-                onRetry={() => void loadPreview("__posts__")} recoveryKey={JSON.stringify([previewScope, "__posts__"])}
-                className="mb-2 justify-start" />
-            )}
-            {!defaultPostPreview?.posts?.length && isDeferred("__posts__", defaultPostPreview) ? null
-              : !defaultPostPreview?.posts?.length && defaultPostPreview?.loading !== false ? (
-              <ShelfSkeleton count={wide ? 7 : 4} />
-            ) : !defaultPostPreview?.posts?.length ? (
-              <PreviewStatus name={tr("category.posts")} error={defaultPostPreview?.error} onRetry={paused ? undefined : () => void loadPreview("__posts__")} />
-            ) : (
-              <FilteredContent items={defaultPostPreview.posts} scopeKey="posts">{visible => <ShelfRow label={tr("category.postsPreview")} active={active} itemCount={visible.length}>
-                {visible.map((post, idx) => (
-                  <div key={post.id} className="ios-row-card"><MediaCard itemId={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} coverRole="post"
-                    fetchPriority={channels.length >= 2 || idx >= 4 ? "low" : undefined}
-                    subtitle={tr("common.views", fmt(post.hot))} onOpenId={handleOpenPost} /></div>
-                ))}
-              </ShelfRow>}</FilteredContent>
-            )}
-          </section>
+          <CategoryChannelSection
+            channel={defaultPostsChannel}
+            channelIndex={channels.length}
+            preview={defaultPostPreview}
+            deferred={isDeferred("__posts__", defaultPostPreview)}
+            paused={paused}
+            previewScope={previewScope}
+            wide={wide}
+            active={active}
+            canRankings={capabilities.catalog.rankings}
+            onLoadPreview={loadPreview}
+            onOpenPost={handleOpenPost}
+            push={push}
+            setShelfNode={setShelfNode}
+            isDefaultPosts
+          />
         )}
 
         <div className="text-center text-[12px] text-dim pt-1">{tr("category.allChannelsShown")}</div>
