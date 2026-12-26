@@ -2096,12 +2096,33 @@ html.theme-light .source-switch-badge.tone-rose { background:#ffe4e6; color:#be1
   }
   html:not(.theme-md3) .ios-settings-search .ios-inline-search:focus-within { outline:2px solid var(--p-accent); }
 }
+@media (forced-colors:active) {
+  html:not(.theme-md3) .ios-settings-page { background:Canvas!important; }
+  html:not(.theme-md3) .ios-settings-page > .ios-subpage-header,
+  html:not(.theme-md3) .ios-settings-cluster-card,
+  html:not(.theme-md3) .ios-settings-page .ios-settings-rail,
+  html:not(.theme-md3) .ios-settings-page .ios-settings-frame:not([data-clustered="true"]),
+  html:not(.theme-md3) .ios-settings-search .ios-inline-search {
+    background:Canvas!important;
+    border:1px solid ButtonText!important;
+    -webkit-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+    box-shadow:none!important;
+  }
+}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
   html:not(.theme-md3) .ios-settings-page > .ios-subpage-header,
   html:not(.theme-md3) .ios-settings-cluster-card,
   html:not(.theme-md3) .ios-settings-page .ios-settings-rail,
   html:not(.theme-md3) .ios-settings-page .ios-settings-frame:not([data-clustered="true"]),
-  html:not(.theme-md3) .ios-settings-search .ios-inline-search { background:var(--p-s1)!important; }
+  html:not(.theme-md3) .ios-settings-search .ios-inline-search {
+    background:var(--p-s1)!important;
+    border-color:var(--ios-edge)!important;
+    -webkit-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+    box-shadow:none!important;
+  }
+  html:not(.theme-md3) .ios-settings-search .ios-inline-search:focus-within { outline:2px solid var(--p-accent); }
 }
 @media (prefers-reduced-motion:reduce) {
   .category-hero-card.ios-button,
