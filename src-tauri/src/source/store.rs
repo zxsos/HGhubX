@@ -563,6 +563,11 @@ impl SourceStore {
         self.active_snapshot().map(|s| Arc::clone(&s.package))
     }
 
+    pub fn origins_for(&self, id: &str) -> Option<Vec<String>> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry.records.get(id).map(|rec| rec.origins.clone())
+    }
+
     pub fn media_policy_for(&self, id: &str) -> Option<Arc<SourceMediaPolicy>> {
         let ver = {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());

@@ -1878,7 +1878,7 @@ html:not(.theme-md3) .ios-settings-fields > .ios-settings-subhead .ios-setting-i
   }
 }
 
-/* Source Quick Switcher monogram badges */
+/* Source Quick Switcher & Manager favicon / monogram badges */
 .source-switch-row:not(.is-active) { border:1px solid var(--ios-edge); }
 html.theme-light:not(.theme-md3) .source-switch-row:not(.is-active) {
   background:var(--p-s3);
@@ -1889,10 +1889,48 @@ html.theme-light:not(.theme-md3) .source-switch-row:not(.is-active) {
   width:32px; height:32px; flex-shrink:0; border-radius:10px;
   font-size:12.5px; font-weight:var(--hg-fw-750, 750); letter-spacing:-.02em; line-height:1;
   border:1px solid var(--ios-edge); background:var(--p-s3); color:var(--p-on);
+  overflow:hidden;
+}
+.source-switch-badge.is-sm {
+  width:24px; height:24px; border-radius:7px; font-size:10.5px;
 }
 .source-switch-badge.is-active {
   background:var(--p-accent); color:#fff; border-color:transparent;
   box-shadow:0 2px 8px var(--p-glow);
+}
+.source-switch-badge.has-favicon {
+  padding:3px;
+  background:rgb(255 255 255 / .11);
+  border-color:rgb(255 255 255 / .15);
+  box-shadow:none;
+}
+.source-switch-badge.is-sm.has-favicon { padding:2px; }
+html.theme-light .source-switch-badge.has-favicon {
+  background:#ffffff;
+  border-color:rgb(18 24 38 / .10);
+}
+.source-switch-badge.has-favicon.is-active {
+  background:rgb(255 255 255 / .14);
+  border-color:var(--p-accent);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--p-accent) 45%,transparent),0 2px 8px var(--p-glow);
+}
+html.theme-light .source-switch-badge.has-favicon.is-active {
+  background:#ffffff;
+  border-color:var(--p-accent);
+}
+.source-switch-badge-img {
+  width:100%; height:100%; object-fit:contain; border-radius:6px; display:block;
+}
+.source-switch-badge.is-sm .source-switch-badge-img { border-radius:4px; }
+.source-pill-favicon {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:18px; height:18px; flex-shrink:0; border-radius:5px; overflow:hidden;
+  background:rgb(255 255 255 / .12);
+  padding:1.5px;
+}
+html.theme-light .source-pill-favicon { background:rgb(255 255 255 / .92); }
+.source-pill-favicon > img {
+  width:100%; height:100%; object-fit:contain; border-radius:3px; display:block;
 }
 .source-switch-badge.tone-coral { background:rgb(255 110 102 / .18); color:#ff9d97; border-color:rgb(255 110 102 / .26); }
 .source-switch-badge.tone-amber { background:rgb(251 191 36 / .16); color:#fcd34d; border-color:rgb(251 191 36 / .24); }

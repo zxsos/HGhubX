@@ -1148,6 +1148,8 @@ pub fn run() {
             source::commands::source_take_deep_link,
             source::browser_fetch::source_browser_fetch_complete,
             source::file_import::source_peek_file_import,
+            source::icon::source_icons_cached,
+            source::icon::source_icon_get,
             source::file_import::source_ack_file_import,
             source::lan::legacy::source_lan_push_start,
             source::lan::legacy::source_lan_push_stop,

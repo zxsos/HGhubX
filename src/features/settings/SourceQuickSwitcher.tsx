@@ -6,7 +6,9 @@ import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
+import { SourceIconBadge } from "../../shared/ui/SourceIconBadge";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
+import { primeCachedSourceIcons } from "../../shared/model/sourceIcons";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
@@ -28,31 +30,6 @@ function IShield({ size = 15 }: { size?: number }) {
 }
 
 const SWITCHER_BATCH = 40;
-const SOURCE_BADGE_TONES = [
-  "tone-coral",
-  "tone-amber",
-  "tone-emerald",
-  "tone-sky",
-  "tone-violet",
-  "tone-rose",
-] as const;
-
-function sourceMonogram(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "S";
-  const first = Array.from(trimmed)[0] ?? "S";
-  if (/[\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(first)) return first;
-  const compact = trimmed.replace(/[^A-Za-z0-9]/g, "");
-  return (compact.slice(0, 2) || trimmed.slice(0, 2)).toUpperCase();
-}
-
-function sourceBadgeTone(id: string): (typeof SOURCE_BADGE_TONES)[number] {
-  let hash = 0;
-  for (let i = 0; i < id.length; i += 1) {
-    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  }
-  return SOURCE_BADGE_TONES[hash % SOURCE_BADGE_TONES.length];
-}
 
 export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   open: boolean;
@@ -170,6 +147,9 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   }, [open, load]);
 
   const installed = state?.sources ?? [];
+  useEffect(() => {
+    if (open && installed.length > 0) primeCachedSourceIcons(installed);
+  }, [open, installed]);
   const showDiscovery = installed.length > 6;
   const activeGroupFilter =
     showDiscovery && groupFilter !== "all" && organization.groups.some((group) => group.id === groupFilter)
@@ -444,12 +424,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                         : "bg-s2 text-on"
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`source-switch-badge ${src.active ? "is-active" : sourceBadgeTone(src.id)}`}
-                    >
-                      {sourceMonogram(displayName)}
-                    </span>
+                    <SourceIconBadge
+                      source={src}
+                      displayName={displayName}
+                      active={src.active}
+                      size="md"
+                    />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}
