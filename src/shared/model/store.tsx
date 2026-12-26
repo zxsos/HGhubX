@@ -1356,16 +1356,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [exitNativeFs]);
   const lastProfileAutoSyncRef = useRef<{ scope: string; at: number }>({ scope: "", at: 0 });
   useEffect(() => {
-    if (tab !== "profile") return;
-    const acc = accountRef.current;
-    const scope = `${acc.accountScope}:${lineEpoch}`;
-    const now = Date.now();
-    const needsSync = !acc.accountSync.favoritesKnown || Boolean(acc.accountSync.error) || Boolean(acc.accountSync.authError);
-    if (!needsSync && lastProfileAutoSyncRef.current.scope === scope && now - lastProfileAutoSyncRef.current.at < 20_000) {
-      return;
-    }
-    lastProfileAutoSyncRef.current = { scope, at: now };
-    void acc.syncAccount().catch(() => {});
+    if (tab !== "profile") return undefined;
+    // Defer auto-sync past the 210ms tab entrance animation so busy-state re-renders never collide with the slide.
+    const timer = window.setTimeout(() => {
+      const acc = accountRef.current;
+      const scope = `${acc.accountScope}:${lineEpoch}`;
+      const now = Date.now();
+      const needsSync = !acc.accountSync.favoritesKnown || Boolean(acc.accountSync.error) || Boolean(acc.accountSync.authError);
+      if (!needsSync && lastProfileAutoSyncRef.current.scope === scope && now - lastProfileAutoSyncRef.current.at < 20_000) {
+        return;
+      }
+      lastProfileAutoSyncRef.current = { scope, at: now };
+      void acc.syncAccount().catch(() => {});
+    }, 240);
+    return () => window.clearTimeout(timer);
   }, [tab, lineEpoch]);
   const push = useCallback((pg: PageInput) => {
     if (pg.kind === "feed" && pg.source === "season") {

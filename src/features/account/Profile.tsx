@@ -715,74 +715,86 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     return map;
   }, [history]);
 
-  const mergedSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
+  const otherSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
     if (!sourceReady || !installedSources.length) return [];
     const out: MergedSourceBucket[] = [];
     for (const src of installedSources) {
-      const isCurrent = src.id === activeSource?.id;
+      if (src.id === activeSource?.id) continue;
       const displayName = sourceDisplayName(src, sourceOrganization);
-      if (isCurrent) {
-        out.push({
-          sourceId: src.id,
-          sourceName: src.name,
-          displayName,
-          active: true,
-          isAccountBucket: Boolean(user),
-          isCloudAccount: Boolean(user && accountFeatures.favorites),
-          favoritesSupported: accountFeatures.favorites,
-          postsSupported: capabilities.posts,
-          userId: user?.id ?? null,
-          favs,
-          postFavs,
-          historyById,
-          favEpCounts,
-          videoCache: viewVideoCache,
-          postCache: viewPostCache,
-        });
-      } else {
-        const session = sourceSessions[src.id] ?? null;
-        const snap = readSourceLibrarySnapshot(src.id, session, src.origins);
-        const favSnap = readFavoriteSnapshot({ sourceId: src.id, userId: snap.userId });
-        const otherHistoryById = new Map<number, WatchProgress>();
-        for (const row of snap.history) {
-          if (!otherHistoryById.has(row.id)) otherHistoryById.set(row.id, row);
-        }
-        const videoMap: Record<number, Detail> = { ...favSnap.videos };
-        for (const id of snap.favs) {
-          const cached = otherVideoCache[makeFavoriteKey(src.id, id)];
-          if (cached) videoMap[id] = cached;
-        }
-        const postMap: Record<number, Post> = { ...favSnap.posts };
-        for (const id of snap.postFavs) {
-          const cached = otherPostCache[makeFavoriteKey(src.id, id)];
-          if (cached) postMap[id] = cached;
-        }
-        const srcFavFeature = src.account?.features?.favorites !== false;
-        out.push({
-          sourceId: src.id,
-          sourceName: src.name,
-          displayName,
-          active: false,
-          isAccountBucket: snap.isAccountBucket,
-          isCloudAccount: Boolean(snap.isAccountBucket && src.capabilities.account && srcFavFeature),
-          favoritesSupported: srcFavFeature,
-          postsSupported: Boolean(src.capabilities.posts),
-          userId: snap.userId,
-          favs: snap.favs,
-          postFavs: snap.postFavs,
-          historyById: otherHistoryById,
-          favEpCounts: snap.favEpCounts,
-          videoCache: videoMap,
-          postCache: postMap,
-        });
+      const session = sourceSessions[src.id] ?? null;
+      const snap = readSourceLibrarySnapshot(src.id, session, src.origins);
+      const favSnap = readFavoriteSnapshot({ sourceId: src.id, userId: snap.userId });
+      const otherHistoryById = new Map<number, WatchProgress>();
+      for (const row of snap.history) {
+        if (!otherHistoryById.has(row.id)) otherHistoryById.set(row.id, row);
       }
+      const videoMap: Record<number, Detail> = { ...favSnap.videos };
+      for (const id of snap.favs) {
+        const cached = otherVideoCache[makeFavoriteKey(src.id, id)];
+        if (cached) videoMap[id] = cached;
+      }
+      const postMap: Record<number, Post> = { ...favSnap.posts };
+      for (const id of snap.postFavs) {
+        const cached = otherPostCache[makeFavoriteKey(src.id, id)];
+        if (cached) postMap[id] = cached;
+      }
+      const srcFavFeature = src.account?.features?.favorites !== false;
+      out.push({
+        sourceId: src.id,
+        sourceName: src.name,
+        displayName,
+        active: false,
+        isAccountBucket: snap.isAccountBucket,
+        isCloudAccount: Boolean(snap.isAccountBucket && src.capabilities.account && srcFavFeature),
+        favoritesSupported: srcFavFeature,
+        postsSupported: Boolean(src.capabilities.posts),
+        userId: snap.userId,
+        favs: snap.favs,
+        postFavs: snap.postFavs,
+        historyById: otherHistoryById,
+        favEpCounts: snap.favEpCounts,
+        videoCache: videoMap,
+        postCache: postMap,
+      });
     }
     return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    sourceReady, installedSources, activeSource?.id, sourceOrganization, user, accountFeatures.favorites,
-    capabilities.posts, favs, postFavs, historyById, favEpCounts, viewVideoCache, viewPostCache,
+    sourceReady, installedSources, activeSource?.id, sourceOrganization,
     sourceSessions, readSourceLibrarySnapshot, sourceLibraryRevision, snapshotClearTick, otherVideoCache, otherPostCache,
+  ]);
+
+  const mergedSourceBuckets = useMemo<MergedSourceBucket[]>(() => {
+    if (!sourceReady || !installedSources.length) return [];
+    const activeSrc = installedSources.find((src) => src.id === activeSource?.id);
+    if (!activeSrc) return otherSourceBuckets;
+    const activeBucket: MergedSourceBucket = {
+      sourceId: activeSrc.id,
+      sourceName: activeSrc.name,
+      displayName: sourceDisplayName(activeSrc, sourceOrganization),
+      active: true,
+      isAccountBucket: Boolean(user),
+      isCloudAccount: Boolean(user && accountFeatures.favorites),
+      favoritesSupported: accountFeatures.favorites,
+      postsSupported: capabilities.posts,
+      userId: user?.id ?? null,
+      favs,
+      postFavs,
+      historyById,
+      favEpCounts,
+      videoCache: viewVideoCache,
+      postCache: viewPostCache,
+    };
+    const out: MergedSourceBucket[] = [];
+    let otherIdx = 0;
+    for (const src of installedSources) {
+      if (src.id === activeSrc.id) out.push(activeBucket);
+      else if (otherIdx < otherSourceBuckets.length) out.push(otherSourceBuckets[otherIdx++]);
+    }
+    return out;
+  }, [
+    sourceReady, installedSources, activeSource?.id, sourceOrganization, user, accountFeatures.favorites,
+    capabilities.posts, favs, postFavs, historyById, favEpCounts, viewVideoCache, viewPostCache, otherSourceBuckets,
   ]);
   const mergedBucketsById = useMemo(
     () => new Map(mergedSourceBuckets.map((bucket) => [bucket.sourceId, bucket])),

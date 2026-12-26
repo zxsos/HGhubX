@@ -69,6 +69,7 @@ export function useEdgeSwipeBack(
     const clearStyle = () => {
       window.clearTimeout(resetTimer);
       resetTimer = 0;
+      el.removeAttribute("data-edge-swiping");
       el.style.transition = "";
       el.style.transform = "";
       el.style.boxShadow = "";
@@ -119,6 +120,7 @@ export function useEdgeSwipeBack(
           return;
         }
         locked = true;
+        el.setAttribute("data-edge-swiping", "");
         const prev = el.previousElementSibling;
         if (prev instanceof HTMLElement && prev.classList.contains("ios-layer-hidden")) {
           revealed = prev;
@@ -137,7 +139,7 @@ export function useEdgeSwipeBack(
       const clamped = Math.max(0, Math.min(width, dx));
       el.style.transition = "none";
       el.style.transform = `translate3d(${clamped}px, 0, 0)`;
-      el.style.boxShadow = "-12px 0 32px rgba(0, 0, 0, .28)";
+      el.style.boxShadow = "-4px 0 14px rgba(0, 0, 0, .18)";
     };
 
     const onEnd = (e: TouchEvent) => {
