@@ -26,6 +26,7 @@ import {
   type HlsQualityLevel,
   type ResolvedQualityOption,
 } from "../features/playback/qualityPolicy";
+import { canDecodeHevc } from "../features/playback/hevcCapability";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail, PlayDanmakuSource, PlayInfo, PlayQuality } from "../shared/api/types";
 import { useDanmakuSession } from "../features/danmaku/useDanmakuSession";
@@ -347,6 +348,7 @@ export default function PlayerPage({
       selectedQualityId,
       failedQualityIds,
       legacyLabels: { hd: tr("tv.qualityHevc"), sd: tr("tv.qualityStandard") },
+      hevcSupported: canDecodeHevc(),
     }),
     [loaded?.streams.qualities, loaded?.streams.main, loaded?.streams.hevc, hlsLevels, quality, selectedQualityId, failedQualityIds],
   );
@@ -1021,6 +1023,7 @@ export default function PlayerPage({
                         hevcUrl: freshCached.streams.hevc,
                         preferHevc: quality === "hevc",
                         selectedQualityId,
+                        hevcSupported: canDecodeHevc(),
                       })
                     : "";
                   const preferredHeight = parsePreferredQualityHeight(selectedQualityId);

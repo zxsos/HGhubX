@@ -8,6 +8,7 @@ import { tr } from "../../shared/i18n";
 import type { PlaybackClock, VideoHandle } from "../playback";
 import { useNextEpisodePreheat } from "../playback/nextEpisodePreheat";
 import { resolvePreferredStreamUrl, sanitizePlayQualities } from "../playback/qualityPolicy";
+import { canDecodeHevc } from "../playback/hevcCapability";
 import { isPlayKeyPinned, MAX_VIDEO_CACHE, setBoundedStringRecord } from "./feedCache";
 import { episodeDisplayTitle } from "../../shared/lib/episodeDisplay";
 
@@ -497,6 +498,7 @@ export function useFeedMediaLoader({
         hevcUrl: hevcUrls[nextEpKey],
         preferHevc,
         selectedQualityId,
+        hevcSupported: canDecodeHevc(),
       })
     : "";
   const nextFeedPreheatUrl = hasFreshNextFeedUrl
@@ -506,6 +508,7 @@ export function useFeedMediaLoader({
         hevcUrl: hevcUrls[nextFeedKey],
         preferHevc,
         selectedQualityId,
+        hevcSupported: canDecodeHevc(),
       })
     : "";
   const qualityScopeTag = selectedQualityId || (preferHevc ? "h" : "m");
