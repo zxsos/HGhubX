@@ -28,8 +28,12 @@ use url::Url;
 const MAX_ACTIVE_STREAMS: usize = 8;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+// Override the pooled reqwest::Client's 20s default total timeout (net_pool.rs)
+// so live streams stay open continuously while per-chunk stalls still trip CHUNK_IDLE_TIMEOUT.
+const LIVE_BODY_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 const MAX_REDIRECTS: usize = 5;
-const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+const COALESCE_FLUSH_BYTES: usize = 48 * 1024;
+const COALESCE_MAX_WAIT: Duration = Duration::from_millis(80);
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 
 const FRAME_DATA: u8 = 1;
@@ -103,8 +107,9 @@ fn flush_data(channel: &Channel<InvokeResponseBody>, buf: &mut Vec<u8>) -> bool 
 }
 
 /// Send an upstream GET for an unbounded live stream: bounds connect + response
-/// headers with `CONNECT_TIMEOUT` without attaching a total body timeout to the
-/// `reqwest::RequestBuilder`.
+/// headers with `CONNECT_TIMEOUT` and overrides the pooled client's 20s default
+/// total timeout with `LIVE_BODY_TIMEOUT` so streaming chunks are governed by
+/// `CHUNK_IDLE_TIMEOUT` instead of terminating after 20 seconds.
 async fn send_live_get(
     raw: &str,
     headers: &ResolvedMediaHeaders,
@@ -113,18 +118,12 @@ async fn send_live_get(
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let mut next = network_policy::parse_target(raw)?;
         let mut headers = std::borrow::Cow::Borrowed(headers);
-        let mut crossed_origin = false;
         for hop in 0..=MAX_REDIRECTS {
             let (target, http) = client_for_dns(next.as_str(), public_dns).await?;
-            let mut request = http.get(target.clone());
+            let mut request = http.get(target.clone()).timeout(LIVE_BODY_TIMEOUT);
             request = headers.apply(request, &target);
-            let mut response = request.send().await.map_err(|e| err_text(&e))?;
+            let response = request.send().await.map_err(|e| err_text(&e))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-                if crossed_origin {
-                    response
-                        .extensions_mut()
-                        .insert(crate::media_session::CrossedOrigin);
-                }
                 return Ok(response);
             }
             if hop == MAX_REDIRECTS {
@@ -136,7 +135,6 @@ async fn send_live_get(
                 .and_then(|h| h.to_str().ok())
                 .ok_or("NET_REDIRECT_MISSING_LOCATION")?;
             next = network_policy::redirect_target(&target, location)?;
-            crossed_origin |= target.origin() != next.origin();
             ResolvedMediaHeaders::redirect(&mut headers, &target, &next);
         }
         Err("NET_REDIRECT_LIMIT".into())
@@ -256,6 +254,7 @@ async fn pump_flv_stream(stream_id: u64, url: String, channel: Channel<InvokeRes
 
     let mut total_bytes: u64 = 0;
     let mut first_flushed = false;
+    let mut last_flush = Instant::now();
     let mut pending = Vec::with_capacity(COALESCE_FLUSH_BYTES + 1);
     pending.push(FRAME_DATA);
 
@@ -276,16 +275,21 @@ async fn pump_flv_stream(stream_id: u64, url: String, channel: Channel<InvokeRes
                             break;
                         }
                         first_flushed = true;
+                        last_flush = Instant::now();
                         continue;
                     }
                     let take = avail.min(chunk.len() - offset);
                     pending.extend_from_slice(&chunk[offset..offset + take]);
                     offset += take;
-                    if !first_flushed || pending.len() - 1 >= COALESCE_FLUSH_BYTES {
+                    if !first_flushed
+                        || pending.len() - 1 >= COALESCE_FLUSH_BYTES
+                        || last_flush.elapsed() >= COALESCE_MAX_WAIT
+                    {
                         if !flush_data(&channel, &mut pending) {
                             break;
                         }
                         first_flushed = true;
+                        last_flush = Instant::now();
                     }
                 }
                 if offset < chunk.len() {

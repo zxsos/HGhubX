@@ -828,6 +828,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
     const onSleepFired = () => {
       setOutroCountdown(null);
       activityRef.current.pause("sleep_timer");
+      flvRef.current?.pauseStream();
       const hls = hlsRef.current;
       if (hls?.levels.length) {
         try { hls.stopLoad(); } catch { /* ignore */ }
@@ -1340,18 +1341,30 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
 
   useImperativeHandle(ref, () => ({
     el: () => videoRef.current,
-    play: (source = "handle", automatic = false) => activity.play(source, automatic),
+    play: (source = "handle", automatic = false) => {
+      activity.play(source, automatic);
+      if (activity.isPlayWanted()) flvRef.current?.resumeStream();
+    },
     retry: () => { if (activity.isActive()) proxyRecovery.retry("manual", true); },
     stash: (source = "stream_refresh", playWanted?: boolean, taint = false) => {
       if (taint && hlsPoolRef.current) hlsPoolRef.current.tainted = true;
       proxyRecovery.stash(source, playWanted);
     },
-    pause: (source?: string) => activity.pause(source),
+    pause: (source?: string) => {
+      activity.pause(source);
+      flvRef.current?.pauseStream();
+    },
     toggle: () => {
       const v = videoRef.current;
       if (!v) return;
       trace("toggle.request");
-      if (v.paused) activity.play("toggle"); else activity.pause("toggle");
+      if (v.paused) {
+        activity.play("toggle");
+        flvRef.current?.resumeStream();
+      } else {
+        activity.pause("toggle");
+        flvRef.current?.pauseStream();
+      }
     },
     seek: (t: number, source = "handle") => {
       const v = videoRef.current;
@@ -1761,6 +1774,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           video,
           isCurrent: () => !disposed && latestSource.current === src && videoRef.current === video,
           isActive: activity.isActive,
+          isPlayWanted: activity.isPlayWanted,
           onReady: () => {
             if (activity.isPlayWanted()) activity.play("flv_autoplay", true);
           },
@@ -1870,7 +1884,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
   useEffect(() => { if (videoRef.current) setVideoPlaybackRate(videoRef.current, rate); }, [rate]);
 
   const handleVideoError = () => {
-    if (hlsRef.current || suspendedRef.current || !attachedSource.current || attachedSource.current !== latestSource.current) return;
+    if (hlsRef.current || flvRef.current || suspendedRef.current || !attachedSource.current || attachedSource.current !== latestSource.current) return;
     const video = videoRef.current;
     const error = video?.error ?? null;
     onError?.(mediaErrorMessage(error), video?.getAttribute("src") ? error?.code : undefined);
@@ -2098,6 +2112,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
         onPlay={(e) => {
           const v = e.target as HTMLVideoElement;
           resumeLoadFromPause();
+          if (activity.isActive() && activity.isPlayWanted()) flvRef.current?.resumeStream();
           syncStreamController(undefined, "normal");
           syncGapController(undefined, v);
           if (v.readyState < 3 || resumedFromHiddenRef.current) {
@@ -2138,6 +2153,7 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
           clearStallWatchdog(false);
           syncGapController(undefined, v);
           schedulePauseStop();
+          if (!activityRef.current.isPlayWanted()) flvRef.current?.pauseStream();
           onPause?.();
         }}
         onWaiting={(e) => {

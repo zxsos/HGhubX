@@ -145,6 +145,117 @@ export function parseAvcCodecString(avcC: Uint8Array): string {
   return `avc1.${toHex2(avcC[1])}${toHex2(avcC[2])}${toHex2(avcC[3])}`;
 }
 
+/** Extract coded display dimensions from the first SPS inside an AVCDecoderConfigurationRecord. */
+export function parseAvcDimensions(avcC: Uint8Array): { width: number; height: number } | null {
+  if (avcC.byteLength < 9) return null;
+  const numSps = avcC[5] & 0x1f;
+  if (numSps === 0) return null;
+  const spsLen = (avcC[6] << 8) | avcC[7];
+  if (spsLen < 4 || 8 + spsLen > avcC.byteLength) return null;
+  // Strip emulation prevention bytes (0x00 0x00 0x03 -> 0x00 0x00) after 1-byte NAL header.
+  const rbsp: number[] = [];
+  for (let i = 9; i < 8 + spsLen; i += 1) {
+    if (i >= 11 && avcC[i] === 0x03 && avcC[i - 1] === 0x00 && avcC[i - 2] === 0x00) continue;
+    rbsp.push(avcC[i]);
+  }
+  let bitPos = 0;
+  const totalBits = rbsp.length * 8;
+  const readBits = (n: number): number => {
+    if (bitPos + n > totalBits) throw new RangeError("eof");
+    let v = 0;
+    for (let i = 0; i < n; i += 1) {
+      v = (v << 1) | ((rbsp[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
+      bitPos += 1;
+    }
+    return v >>> 0;
+  };
+  const readUE = (): number => {
+    let zeros = 0;
+    while (bitPos < totalBits && readBits(1) === 0) {
+      zeros += 1;
+      if (zeros > 31) throw new RangeError("ue");
+    }
+    return zeros === 0 ? 0 : ((1 << zeros) - 1 + readBits(zeros)) >>> 0;
+  };
+  const readSE = (): number => {
+    const code = readUE();
+    const mag = (code + 1) >>> 1;
+    return (code & 1) !== 0 ? mag : -mag;
+  };
+  try {
+    const profileIdc = readBits(8);
+    readBits(8); // constraint flags
+    readBits(8); // level_idc
+    readUE(); // seq_parameter_set_id
+    let chromaFormatIdc = 1;
+    if (
+      profileIdc === 100 || profileIdc === 110 || profileIdc === 122 || profileIdc === 244
+      || profileIdc === 44 || profileIdc === 83 || profileIdc === 86 || profileIdc === 118
+      || profileIdc === 128 || profileIdc === 138 || profileIdc === 139 || profileIdc === 134
+    ) {
+      chromaFormatIdc = readUE();
+      if (chromaFormatIdc === 3) readBits(1); // separate_colour_plane_flag
+      readUE(); // bit_depth_luma_minus8
+      readUE(); // bit_depth_chroma_minus8
+      readBits(1); // qpprime_y_zero_transform_bypass_flag
+      if (readBits(1) === 1) {
+        const count = chromaFormatIdc !== 3 ? 8 : 12;
+        for (let i = 0; i < count; i += 1) {
+          if (readBits(1) === 1) {
+            const listSize = i < 6 ? 16 : 64;
+            let lastScale = 8;
+            let nextScale = 8;
+            for (let j = 0; j < listSize; j += 1) {
+              if (nextScale !== 0) {
+                nextScale = (lastScale + readSE() + 256) % 256;
+              }
+              lastScale = nextScale === 0 ? lastScale : nextScale;
+            }
+          }
+        }
+      }
+    }
+    readUE(); // log2_max_frame_num_minus4
+    const picOrderCntType = readUE();
+    if (picOrderCntType === 0) {
+      readUE();
+    } else if (picOrderCntType === 1) {
+      readBits(1);
+      readSE();
+      readSE();
+      const numRef = readUE();
+      for (let i = 0; i < numRef; i += 1) readSE();
+    }
+    readUE(); // max_num_ref_frames
+    readBits(1); // gaps_in_frame_num_value_allowed_flag
+    const picWidthInMbs = readUE() + 1;
+    const picHeightInMapUnits = readUE() + 1;
+    const frameMbsOnly = readBits(1);
+    if (frameMbsOnly === 0) readBits(1); // mb_adaptive_frame_field_flag
+    readBits(1); // direct_8x8_inference_flag
+    let cropL = 0;
+    let cropR = 0;
+    let cropT = 0;
+    let cropB = 0;
+    if (readBits(1) === 1) {
+      cropL = readUE();
+      cropR = readUE();
+      cropT = readUE();
+      cropB = readUE();
+    }
+    const cropUnitX = chromaFormatIdc === 0 ? 1 : chromaFormatIdc === 3 ? 1 : 2;
+    const cropUnitY = (chromaFormatIdc === 0 ? 1 : chromaFormatIdc === 1 ? 2 : 1) * (2 - frameMbsOnly);
+    const width = picWidthInMbs * 16 - (cropL + cropR) * cropUnitX;
+    const height = (2 - frameMbsOnly) * picHeightInMapUnits * 16 - (cropT + cropB) * cropUnitY;
+    if (width >= 16 && height >= 16 && width <= 8192 && height <= 8192) {
+      return { width, height };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function parseHevcCodecString(hvcC: Uint8Array): string {
   if (hvcC.byteLength < 13) return "hvc1.1.6.L93.B0";
   const profileSpace = (hvcC[1] >> 6) & 0x03;
@@ -472,9 +583,13 @@ export class FlvRemuxer {
   private buf = new Uint8Array(0);
   private offset = 0;
   private headerParsed = false;
+  private headerHasVideo = false;
+  private audioDroppedAwaitingVideo = 0;
   private failed = false;
 
   private dtsBase: number | null = null;
+  private rawTsOffset = 0;
+  private lastRawTs: number | null = null;
 
   private videoConfig: Uint8Array | null = null;
   private videoSampleType: "avc1" | "hvc1" = "avc1";
@@ -521,6 +636,7 @@ export class FlvRemuxer {
         return;
       }
       if (this.buf.byteLength < dataOffset + 4) return;
+      this.headerHasVideo = (this.buf[4] & 0x01) !== 0;
       this.offset = dataOffset + 4; // skip FLV header + PreviousTagSize0
       this.headerParsed = true;
     }
@@ -571,8 +687,12 @@ export class FlvRemuxer {
     this.buf = new Uint8Array(0);
     this.offset = 0;
     this.headerParsed = false;
+    this.headerHasVideo = false;
+    this.audioDroppedAwaitingVideo = 0;
     this.failed = false;
     this.dtsBase = null;
+    this.rawTsOffset = 0;
+    this.lastRawTs = null;
     this.videoConfig = null;
     this.videoInitSent = false;
     this.videoSeqNum = 1;
@@ -594,10 +714,22 @@ export class FlvRemuxer {
   }
 
   private normalizeDts(rawTsMs: number): number {
-    if (this.dtsBase === null) {
-      this.dtsBase = rawTsMs;
+    if (this.lastRawTs !== null) {
+      const diff = rawTsMs - this.lastRawTs;
+      if (diff < -0x80000000) {
+        // Unsigned 32-bit FLV timestamp wrapped around 2^32 (~49.7 days).
+        this.rawTsOffset += 0x100000000;
+      } else if (diff < -5000) {
+        // Live encoder restarted or relay jumped backward significantly; keep DTS monotonic.
+        this.rawTsOffset += (this.lastRawTs - rawTsMs) + this.lastVideoDuration;
+      }
     }
-    const delta = rawTsMs - this.dtsBase;
+    this.lastRawTs = rawTsMs;
+    const unwrapped = rawTsMs + this.rawTsOffset;
+    if (this.dtsBase === null) {
+      this.dtsBase = unwrapped;
+    }
+    const delta = unwrapped - this.dtsBase;
     return delta >= 0 ? delta : 0;
   }
 
@@ -650,7 +782,10 @@ export class FlvRemuxer {
     this.videoConfig = configBytes.slice();
     const codec = sampleType === "hvc1" ? parseHevcCodecString(configBytes) : parseAvcCodecString(configBytes);
     const configBoxType = sampleType === "hvc1" ? "hvcC" : "avcC";
-    const initSegment = buildVideoInitSegment(sampleType, configBoxType, this.videoConfig, 1280, 720);
+    const dims = sampleType === "avc1" ? parseAvcDimensions(configBytes) : null;
+    const width = dims?.width ?? 1280;
+    const height = dims?.height ?? 720;
+    const initSegment = buildVideoInitSegment(sampleType, configBoxType, this.videoConfig, width, height);
     this.videoInitSent = true;
     this.waitingForKeyframe = true;
     this.cb.onTrackInit({
@@ -658,6 +793,8 @@ export class FlvRemuxer {
       mime: `video/mp4; codecs="${codec}"`,
       codec,
       initSegment,
+      width,
+      height,
     });
   }
 
@@ -711,8 +848,20 @@ export class FlvRemuxer {
     }
 
     if (aacPacketType === 1 && this.audioInitSent && this.audioConfig && body.byteLength > 0) {
-      // Wait for first video keyframe when video track exists so A/V start aligned at 0.
-      if (this.videoInitSent && this.waitingForKeyframe) return;
+      // Wait for first video keyframe when video is present (even if audio arrives before video seq header)
+      // so A/V start aligned at 0. Fall back to audio-only if header claims video but none arrives after 60 frames.
+      if (this.waitingForKeyframe && (this.videoInitSent || this.headerHasVideo)) {
+        if (!this.videoInitSent) {
+          this.audioDroppedAwaitingVideo += 1;
+          if (this.audioDroppedAwaitingVideo > 60) {
+            this.headerHasVideo = false;
+          } else {
+            return;
+          }
+        } else {
+          return;
+        }
+      }
       const tsMs = this.normalizeDts(timestampMs);
       const expectedDts = Math.round((tsMs * this.audioConfig.sampleRate) / 1000);
       if (this.audioNextDts === null) {

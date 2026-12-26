@@ -92,6 +92,7 @@ type Args = {
   canPlayFlv?: boolean;
   canRelated: boolean;
   preferDirect: boolean;
+  preferFlv?: boolean;
   preferHevc: boolean;
   selectedQualityId?: string | null;
   skipIntroSecs?: number;
@@ -151,7 +152,7 @@ type Args = {
 export function useFeedMediaLoader({
   active, interactiveOnOpen, mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
   accountScope, lineEpoch, activeSourceRev = "", browserMode, proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
-  canPlayHls, canPlayMp4, canPlayFlv = false, canRelated, preferDirect, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, panel, seatedDetail, relatedKey, permissionKey,
+  canPlayHls, canPlayMp4, canPlayFlv = false, canRelated, preferDirect, preferFlv = false, preferHevc, selectedQualityId, skipIntroSecs = 0, skipOutroSecs = 0, panel, seatedDetail, relatedKey, permissionKey,
   playKey, playingKey, setPlayingKey, playUrl, paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
   actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
   playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
@@ -469,7 +470,7 @@ export function useFeedMediaLoader({
         if (info?.danmaku) {
           setPlayDanmaku((prev) => ({ ...prev, [playKey]: info.danmaku! }));
         }
-        recordPlayStart(curId, curEp, info?.duration);
+        recordPlayStart(curId, curEp, info?.isLive ? 0 : info?.duration);
       })
       .catch((e) => {
         if (alive && isCurrentPlayback()) {
@@ -520,7 +521,7 @@ export function useFeedMediaLoader({
     playGuard, requestPlay, putPlayUrl: putPrefetchPlayUrl, putHevcUrl,
   });
   useNextEpisodePreheat({
-    enabled: preheatReady && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect,
+    enabled: preheatReady && nextEpisodeNum !== undefined && hasFreshNextEpUrl, clock: playbackClock, duration, preferDirect, preferFlv,
     nextUrl: nextEpPreheatUrl,
     scopeKey: `${accountScope}:${lineEpoch}:${proxyRetry}:${permissionKey}:${curId}:${nextEpisodeNum ?? 0}:${qualityScopeTag}`,
     skipIntroSecs, skipOutroSecs, skipOutroEnabled, preferredQualityId: selectedQualityId,

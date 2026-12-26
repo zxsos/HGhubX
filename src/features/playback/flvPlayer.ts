@@ -7,6 +7,7 @@ export interface FlvPlayerOptions {
   video: HTMLVideoElement;
   isCurrent: () => boolean;
   isActive: () => boolean;
+  isPlayWanted?: () => boolean;
   onReady: () => void;
   onError: (code: string, status?: number) => void;
 }
@@ -26,6 +27,7 @@ type MseCtor = {
 type MseGlobal = typeof globalThis & {
   MediaSource?: MseCtor;
   ManagedMediaSource?: MseCtor;
+  WebKitMediaSource?: MseCtor;
 };
 
 const FRAME_DATA = 1;
@@ -57,6 +59,9 @@ function getMseCtor(): { ctor: MseCtor; managed: boolean } | null {
   if (typeof g.ManagedMediaSource === "function") {
     return { ctor: g.ManagedMediaSource, managed: true };
   }
+  if (typeof g.WebKitMediaSource === "function") {
+    return { ctor: g.WebKitMediaSource, managed: false };
+  }
   return null;
 }
 
@@ -85,12 +90,19 @@ function isFastFail(code: string, status?: number): boolean {
   return status === 401 || status === 403 || status === 404 || status === 410 || status === 451;
 }
 
+interface QueuedSegment {
+  data: Uint8Array;
+  isKeyframe: boolean;
+}
+
 interface TrackBufferState {
   mime: string;
   sb: SourceBuffer | null;
-  queue: Uint8Array[];
+  queue: QueuedSegment[];
   initSegment: Uint8Array;
   appendedInit: boolean;
+  pendingKind: "init" | "media" | null;
+  hasAppendedMedia: boolean;
 }
 
 export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
@@ -107,6 +119,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
 
   let disposed = false;
   let pausedStream = false;
+  let openSeq = 0;
   let streamId: number | null = null;
   let fetchAbort: AbortController | null = null;
   let retryCount = 0;
@@ -116,7 +129,6 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
   let objectUrl: string | null = null;
   let sourceOpen = false;
   let readyNotified = false;
-  let hasReceivedMedia = false;
 
   const tracks: Record<"video" | "audio", TrackBufferState | null> = {
     video: null,
@@ -124,6 +136,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
   };
 
   const alive = () => !disposed && opts.isCurrent();
+  const playWanted = () => opts.isPlayWanted?.() ?? true;
 
   const clearRetryTimer = () => {
     if (retryTimer !== null) {
@@ -140,6 +153,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
   };
 
   const closeUpstream = () => {
+    openSeq += 1;
     if (fetchAbort) {
       fetchAbort.abort();
       fetchAbort = null;
@@ -200,8 +214,12 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
         const sb = mediaSource.addSourceBuffer(state.mime);
         sb.mode = "segments";
         sb.addEventListener("updateend", () => {
-          if (!alive()) return;
-          if (!readyNotified && (kind === "video" || !tracks.video) && hasReceivedMedia) {
+          if (!alive() || tracks[kind] !== state || state.sb !== sb) return;
+          if (state.pendingKind === "media") {
+            state.hasAppendedMedia = true;
+          }
+          state.pendingKind = null;
+          if (!readyNotified && state.hasAppendedMedia && (kind === "video" || !tracks.video)) {
             readyNotified = true;
             retryCount = 0;
             opts.onReady();
@@ -209,7 +227,9 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
           pumpTrack(kind);
         });
         sb.addEventListener("error", () => {
-          if (alive()) scheduleReconnect("MEDIA_DECODE");
+          if (alive() && tracks[kind] === state && state.sb === sb) {
+            scheduleReconnect("MEDIA_DECODE");
+          }
         });
         state.sb = sb;
       } catch {
@@ -224,20 +244,28 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
 
     if (!state.appendedInit) {
       state.appendedInit = true;
+      state.pendingKind = "init";
       try {
         sb.appendBuffer(state.initSegment as BufferSource);
-      } catch {
+      } catch (err) {
         state.appendedInit = false;
+        state.pendingKind = null;
+        if (err instanceof DOMException && err.name === "QuotaExceededError") {
+          trimBackBuffer(true);
+        } else {
+          scheduleReconnect("MEDIA_DECODE");
+        }
       }
       return;
     }
 
     const next = state.queue.shift();
     if (!next) return;
+    state.pendingKind = "media";
     try {
-      sb.appendBuffer(next as BufferSource);
-      hasReceivedMedia = true;
+      sb.appendBuffer(next.data as BufferSource);
     } catch (err) {
+      state.pendingKind = null;
       if (err instanceof DOMException && err.name === "QuotaExceededError") {
         state.queue.unshift(next);
         trimBackBuffer(true);
@@ -317,12 +345,31 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
         pumpTrack(init.kind);
         return;
       }
+      if (existing && existing.sb) {
+        const sb = existing.sb as SourceBuffer & { changeType?: (mime: string) => void };
+        if (typeof sb.changeType === "function") {
+          try {
+            sb.changeType(init.mime);
+            existing.mime = init.mime;
+            existing.initSegment = init.initSegment;
+            existing.appendedInit = false;
+            pumpTrack(init.kind);
+            return;
+          } catch {
+            /* fall through to clean MediaSource rebuild */
+          }
+        }
+        scheduleReconnect("MEDIA_DECODE");
+        return;
+      }
       tracks[init.kind] = {
         mime: init.mime,
         sb: null,
         queue: [],
         initSegment: init.initSegment,
         appendedInit: false,
+        pendingKind: null,
+        hasAppendedMedia: false,
       };
       pumpTrack(init.kind);
     },
@@ -331,10 +378,33 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
       const state = tracks[seg.kind];
       if (!state) return;
       if (state.queue.length >= MAX_PENDING_SEGMENTS) {
-        // Keep queue bounded on live stalls by dropping oldest frames until a keyframe.
-        state.queue.splice(0, Math.floor(MAX_PENDING_SEGMENTS / 2));
+        if (seg.kind === "video") {
+          const half = Math.floor(state.queue.length / 2);
+          let cut = -1;
+          for (let i = half; i < state.queue.length; i += 1) {
+            if (state.queue[i].isKeyframe) {
+              cut = i;
+              break;
+            }
+          }
+          if (cut === -1) {
+            for (let i = 1; i < half; i += 1) {
+              if (state.queue[i].isKeyframe) {
+                cut = i;
+                break;
+              }
+            }
+          }
+          if (cut > 0) {
+            state.queue.splice(0, cut);
+          } else if (seg.isKeyframe) {
+            state.queue.length = 0;
+          }
+        } else {
+          state.queue.splice(0, Math.floor(state.queue.length / 2));
+        }
       }
-      state.queue.push(seg.data);
+      state.queue.push({ data: seg.data, isKeyframe: seg.isKeyframe });
       pumpTrack(seg.kind);
     },
     onError: (code: string) => {
@@ -372,8 +442,8 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
     }, delayMs);
   };
 
-  const handleFrame = (raw: unknown) => {
-    if (!alive() || pausedStream) return;
+  const handleFrame = (raw: unknown, seq: number) => {
+    if (!alive() || pausedStream || seq !== openSeq) return;
     const bytes = toUint8Array(raw);
     if (!bytes || bytes.byteLength === 0) return;
     const kind = bytes[0];
@@ -403,11 +473,12 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
     }
   };
 
-  const openViaFetchFallback = async () => {
+  const openViaFetchFallback = async (seq: number) => {
     const controller = new AbortController();
     fetchAbort = controller;
     try {
       const resp = await fetch(opts.url, { signal: controller.signal, cache: "no-store" });
+      if (seq !== openSeq) return;
       if (!resp.ok) {
         scheduleReconnect(`HTTP_${resp.status}`, resp.status);
         return;
@@ -417,8 +488,9 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
         scheduleReconnect("MEDIA_NET");
         return;
       }
-      while (alive() && !pausedStream) {
+      while (alive() && !pausedStream && seq === openSeq) {
         const { done, value } = await reader.read();
+        if (seq !== openSeq) break;
         if (done) {
           remuxer.flush();
           scheduleReconnect("MEDIA_NET");
@@ -429,7 +501,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
         }
       }
     } catch {
-      if (!controller.signal.aborted && alive() && !pausedStream) {
+      if (!controller.signal.aborted && alive() && !pausedStream && seq === openSeq) {
         scheduleReconnect("MEDIA_NET");
       }
     }
@@ -439,33 +511,38 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
     if (!alive()) return;
     closeUpstream();
     clearRetryTimer();
+    const seq = openSeq;
     if (resetPipeline) {
       remuxer.reset();
       initMediaSource();
     }
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       const channel = new Channel<ArrayBuffer>();
-      channel.onmessage = handleFrame;
+      channel.onmessage = raw => handleFrame(raw, seq);
       void invoke<number>("media_flv_open", { url: opts.url, onChunk: channel })
         .then(id => {
-          if (!alive() || pausedStream) {
+          if (!alive() || pausedStream || seq !== openSeq) {
             void invoke("media_flv_close", { streamId: id }).catch(() => {});
             return;
+          }
+          if (streamId !== null && streamId !== id) {
+            void invoke("media_flv_close", { streamId }).catch(() => {});
           }
           streamId = id;
         })
         .catch(err => {
+          if (seq !== openSeq) return;
           const msg = String(err ?? "");
           const code = msg.includes("SEC_POLICY") ? msg : "MEDIA_NET";
           scheduleReconnect(code);
         });
     } else {
-      void openViaFetchFallback();
+      void openViaFetchFallback(seq);
     }
   };
 
   initMediaSource();
-  if (opts.isActive()) {
+  if (opts.isActive() && playWanted()) {
     openStream(false);
   } else {
     pausedStream = true;
@@ -492,7 +569,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
       closeUpstream();
     },
     resumeStream: () => {
-      if (disposed || !pausedStream) return;
+      if (disposed || !pausedStream || !opts.isActive() || !playWanted()) return;
       pausedStream = false;
       retryCount = 0;
       openStream(true);
