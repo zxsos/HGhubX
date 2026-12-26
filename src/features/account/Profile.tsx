@@ -2405,7 +2405,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           <>
             <h1 className="ios-page-title text-on shrink-0">{tr("nav.profile")}</h1>
             <ActiveSourcePill className="ios-profile-source-pill" />
-            <div className="ios-profile-heading-actions">
+            <div className="ios-profile-heading-actions ios-profile-action-capsule">
               <Button onClick={() => setScanOpen(true)} aria-label={tr("account.scanQr")}
                 className="ios-icon-button">
                 <IScan size={17} strokeWidth={1.7} />

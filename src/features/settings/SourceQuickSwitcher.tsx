@@ -28,6 +28,31 @@ function IShield({ size = 15 }: { size?: number }) {
 }
 
 const SWITCHER_BATCH = 40;
+const SOURCE_BADGE_TONES = [
+  "tone-coral",
+  "tone-amber",
+  "tone-emerald",
+  "tone-sky",
+  "tone-violet",
+  "tone-rose",
+] as const;
+
+function sourceMonogram(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "S";
+  const first = Array.from(trimmed)[0] ?? "S";
+  if (/[\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(first)) return first;
+  const compact = trimmed.replace(/[^A-Za-z0-9]/g, "");
+  return (compact.slice(0, 2) || trimmed.slice(0, 2)).toUpperCase();
+}
+
+function sourceBadgeTone(id: string): (typeof SOURCE_BADGE_TONES)[number] {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return SOURCE_BADGE_TONES[hash % SOURCE_BADGE_TONES.length];
+}
 
 export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   open: boolean;
@@ -413,12 +438,18 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     disabled={!!busyId}
                     onFocus={() => setFocusedId(src.id)}
                     onClick={() => void selectSource(src.id, displayName, src.active)}
-                    className={`${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
+                    className={`source-switch-row ${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-2.5 transition-colors pressable ${
                       src.active
-                        ? "bg-pc text-on-pc inset-ring inset-ring-accent"
+                        ? "is-active bg-pc text-on-pc inset-ring inset-ring-accent"
                         : "bg-s2 text-on"
                     }`}
                   >
+                    <span
+                      aria-hidden="true"
+                      className={`source-switch-badge ${src.active ? "is-active" : sourceBadgeTone(src.id)}`}
+                    >
+                      {sourceMonogram(displayName)}
+                    </span>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}

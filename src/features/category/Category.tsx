@@ -17,6 +17,7 @@ import { Empty, PosterGridSkeleton, ShelfSkeleton } from "../../shared/ui/ui";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
+import { CategoryHeroCarousel } from "./CategoryHeroCarousel";
 import { IAward, IBack, IChevR, IClock, IFilm, IFlame, ILayers, ISearch, ISpark, IStar, ITag, ITrophy, IUser } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
@@ -59,16 +60,15 @@ function ShelfRow({ label, active = true, itemCount, children }: {
 }
 
 /** Section heading with a dedicated "all" hit target; the row itself must stay inert for vertical scrolling. */
-function ChannelHeading({ icon, label, allLabel = tr("common.all"), onOpenAll }: {
-  icon: ReactNode; label: string; allLabel?: string; onOpenAll: () => void;
+function ChannelHeading({ label, allLabel = tr("common.all"), onOpenAll }: {
+  icon?: ReactNode; label: string; allLabel?: string; onOpenAll: () => void;
 }) {
-  return <div className="flex items-center gap-3 mb-3">
-    <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0">{icon}</span>
+  return <div className="ios-channel-heading">
     <span className="flex-1 min-w-0">
-      <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{label}</span>
+      <span role="heading" aria-level={2} className="ios-channel-heading-title">{label}</span>
     </span>
     <Button onClick={onOpenAll} aria-label={`${allLabel} · ${label}`}
-      className="inline-flex items-center gap-0.5 text-[13px] font-medium leading-none text-mut hover:text-primary transition-colors shrink-0 min-w-0 max-w-[45%] pressable">
+      className="ios-channel-heading-more pressable">
       <span className="truncate">{allLabel}</span><IChevR size={14} className="shrink-0" />
     </Button>
   </div>;
@@ -392,6 +392,15 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   const isDeferred = (key: string, preview?: PreviewEntry) => paused && (!preview || preview.loading || gate.has(key));
   const defaultPostPreview = previewFor("__posts__");
+  const heroChannel = useMemo(
+    () => channels.find((ch) => ch.kind === "video" || ch.kind === "feed"),
+    [channels],
+  );
+  const heroPreview = heroChannel ? previewFor(heroChannel.id) : undefined;
+  const heroVideos = heroPreview?.videos ?? [];
+  const handleOpenHeroVideo = useCallback((v: VideoCard, list: VideoCard[]) => {
+    push(buildCardOpenPage(v, list, heroChannel?.label || tr("category.discover")));
+  }, [push, heroChannel?.label]);
   const totalChannels = channels.length + (showDefaultPosts ? 1 : 0);
   const shortcutCount = declaredShortcuts.length
     + (capabilities.catalog.topics ? 1 : 0)
@@ -403,11 +412,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
-      <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
+      <div className={`ios-page-heading ios-category-header shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
         <div className="ios-category-heading-row">
           <div className="ios-category-heading-title">
             <h1 className="ios-page-title text-on shrink-0">{tr("nav.categories")}</h1>
-            <span className="text-[13px] font-medium text-mut whitespace-nowrap">{tr("category.channels", totalChannels)}</span>
+            <span className="text-[12.5px] font-medium text-mut whitespace-nowrap">{tr("category.channels", totalChannels)}</span>
           </div>
           {isMobile && <ActiveSourcePill className="ios-category-source-pill" />}
         </div>
@@ -426,26 +435,38 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         </div>
       )}
 
-      <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-2`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+      <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-1`} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
+        {heroChannel && heroVideos.length >= 3 && (
+          <FilteredContent items={heroVideos} scopeKey={`hero:${heroChannel.id}`}>
+            {(visible) => (
+              <CategoryHeroCarousel
+                items={visible}
+                loading={false}
+                onOpenVideo={handleOpenHeroVideo}
+              />
+            )}
+          </FilteredContent>
+        )}
+
         {hasShortcuts && (
-          <CollectionLinks className="ios-category-links mb-6" data-count={shortcutCount}>
+          <CollectionLinks className="ios-category-links mb-5" data-count={shortcutCount}>
             {declaredShortcuts.map((sc, idx) => {
               const ShortcutIcon = resolveCatalogIcon(sc.icon, idx === 0 ? IClock : IStar);
               return (
-                <CollectionLink key={sc.id} icon={<ShortcutIcon size={18} />} title={sc.label}
+                <CollectionLink key={sc.id} icon={<ShortcutIcon size={15} />} title={sc.label}
                   onClick={() => push({ kind: "channel", cate: sc.id, name: sc.label })} />
               );
             })}
             {capabilities.catalog.topics && (
-              <CollectionLink icon={<ILayers size={18} />} title={tr("common.collections")}
+              <CollectionLink icon={<ILayers size={15} />} title={tr("common.collections")}
                 onClick={() => push({ kind: "topics" })} />
             )}
             {capabilities.catalog.tags && (
-              <CollectionLink icon={<ITag size={18} />} title={tr("common.tags")}
+              <CollectionLink icon={<ITag size={15} />} title={tr("common.tags")}
                 onClick={() => push({ kind: "tags" })} />
             )}
             {capabilities.catalog.authors && (
-              <CollectionLink icon={<IUser size={18} />} title={tr("authors.authors")}
+              <CollectionLink icon={<IUser size={15} />} title={tr("authors.authors")}
                 onClick={() => push({ kind: "authors" })} />
             )}
           </CollectionLinks>
@@ -457,10 +478,9 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         )}
         {runtimeCategories !== null && runtimeCategories.length > 0 && (
           <section aria-label={tr("category.allCategories")} className="mb-6 a-rise">
-            <div className="flex items-center gap-3 mb-3">
-              <span className="w-9 h-9 rounded-[12px] bg-pc text-on-pc flex items-center justify-center shrink-0"><ILayers size={18} strokeWidth={1.9} /></span>
+            <div className="ios-channel-heading">
               <span className="flex-1 min-w-0">
-                <span role="heading" aria-level={2} className="block text-[16px] font-bold text-on leading-tight">{tr("category.allCategories")}</span>
+                <span role="heading" aria-level={2} className="ios-channel-heading-title">{tr("category.allCategories")}</span>
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
