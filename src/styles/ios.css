@@ -633,7 +633,7 @@ html.theme-light .a-page-in { box-shadow:-12px 0 28px rgb(16 22 36 / .14); }
 }
 
 @media(prefers-reduced-motion:reduce) {
-  .ios-page-heading,.a-rise,.a-page-in,.win-page-in,.ios-layer-reveal,.ios-tab-active,[data-tab-pane][data-tab-enter],[data-tab-pane][data-tab-exit],.a-toast,.ios-overlay.is-open .ios-dialog,.ios-overlay-sheet.is-open .ios-dialog,.ios-overlay.is-closing .ios-dialog { animation:none!important; }
+  .ios-page-heading,.a-rise,.a-page-in,.win-page-in,.ios-layer-reveal,.ios-tab-active,[data-tab-pane][data-tab-enter],[data-tab-pane][data-tab-exit],.a-toast,.ios-overlay.is-open .ios-dialog,.ios-overlay-sheet.is-open .ios-dialog,.ios-overlay.is-closing .ios-dialog { animation:none!important; will-change:auto!important; }
   .ios-button,.ios-icon-button,.ios-surface,.ios-account-card,.ios-setting-group,.ios-rank-row,.ios-poster,.ios-poster-art,.pressable,.ios-mobile-nav .ios-mobile-nav-item { scale:1!important; }
 }
 
