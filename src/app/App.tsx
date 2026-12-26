@@ -313,6 +313,69 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     if (settleRafRef.current) window.cancelAnimationFrame(settleRafRef.current);
   }, []);
 
+  const overVideo = tab === "home";
+  const md3 = useAndroidMd3Enabled();
+  const shrinkEligible = !md3 && !duoVertical && !navRail && !overVideo;
+  const [shrunk, setShrunk] = useState(false);
+  const effectiveShrunk = shrinkEligible && shrunk;
+  const splitSearchTab = shrinkEligible && tab !== "search"
+    ? allAvailable.find((item) => item.key === "search")
+    : undefined;
+  const shrunkRef = useRef(effectiveShrunk);
+  shrunkRef.current = effectiveShrunk;
+
+  useEffect(() => {
+    setShrunk(false);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!shrinkEligible) setShrunk(false);
+  }, [shrinkEligible]);
+
+  useEffect(() => {
+    if (!shrinkEligible) return;
+    const lastTop = new WeakMap<HTMLElement, number>();
+    let dir = 0;
+    let acc = 0;
+    const onScroll = (event: Event) => {
+      if (dragRef.current?.dragging) return;
+      if (document.querySelector(".ios-overlay.is-open")) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.closest(".ios-overlay")) return;
+      if (!target.closest("[data-tab-pane].ios-tab-active")) return;
+      if (target.scrollHeight <= target.clientHeight + 80) return;
+      const y = target.scrollTop;
+      const prev = lastTop.get(target);
+      lastTop.set(target, y);
+      if (prev === undefined) return;
+      const dy = y - prev;
+      if (y <= 24) {
+        dir = 0;
+        acc = 0;
+        if (shrunkRef.current) setShrunk(false);
+        return;
+      }
+      if (dy > 0) {
+        if (dir !== 1) { dir = 1; acc = 0; }
+        acc += dy;
+        if (y >= 72 && acc >= 28) {
+          acc = 0;
+          if (!shrunkRef.current) setShrunk(true);
+        }
+      } else if (dy < 0) {
+        if (dir !== -1) { dir = -1; acc = 0; }
+        acc += -dy;
+        if (acc >= 24) {
+          acc = 0;
+          if (shrunkRef.current) setShrunk(false);
+        }
+      }
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, true);
+  }, [shrinkEligible]);
+
   useLayoutEffect(() => {
     const drop = dropRef.current;
     const justEndedDrag = wasDraggingRef.current && !dragState.active;
@@ -335,7 +398,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     }
     dropPosRef.current = index;
     drop.style.transform = targetTransform;
-  }, [dragState.active, index]);
+  }, [dragState.active, index, effectiveShrunk]);
 
   const flushDragFrame = () => {
     dragRafRef.current = 0;
@@ -351,7 +414,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (duoVertical || navRail) return;
+    if (duoVertical || navRail || effectiveShrunk) return;
     suppressClickRef.current = false;
     window.clearTimeout(suppressTimerRef.current);
     if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -388,6 +451,17 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
       drag.lastTime = now;
     }
     if (!drag.dragging) {
+      if (shrinkEligible && !shrunkRef.current && dy >= 24 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        dragRef.current = null;
+        homeLongPress.cancel();
+        if (glowRef.current) glowRef.current.style.opacity = "0";
+        suppressClickRef.current = true;
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = window.setTimeout(() => { suppressClickRef.current = false; }, 120);
+        triggerHaptic("tick");
+        setShrunk(true);
+        return;
+      }
       if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.1) return;
       homeLongPress.cancel();
       drag.dragging = true;
@@ -457,6 +531,13 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   };
 
   const onClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (effectiveShrunk) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerHaptic("tick");
+      setShrunk(false);
+      return;
+    }
     if (!suppressClickRef.current) return;
     suppressClickRef.current = false;
     e.preventDefault();
@@ -464,8 +545,6 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   };
 
   const previewIndex = dragState.active ? dragState.previewIndex : activeIndex;
-  const overVideo = tab === "home";
-  const md3 = useAndroidMd3Enabled();
   const iconSize = md3 ? 24 : 22;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
@@ -473,11 +552,19 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
 
   return <nav className="hg-tabbar ios-mobile-nav" aria-label={tr("app.mainNavigation")} data-over-video={overVideo}
       data-md3-rail={navRail ? "true" : undefined}
+      data-shrunk={effectiveShrunk ? "true" : undefined}
       data-home-nav-idle={idlePhase || undefined} inert={hidden || undefined} aria-hidden={hidden || undefined}
       style={homeIdle ? { "--idle-controls-opacity": homeIdle.fadeOpacity } as CSSProperties : undefined}
       onPointerDownCapture={homeIdle?.onActivity}
       onFocusCapture={(event) => {
-        try { setKeyboardFocus(event.target.matches(":focus-visible")); } catch { setKeyboardFocus(false); }
+        try {
+          if (event.target.matches(":focus-visible")) {
+            setKeyboardFocus(true);
+            if (shrunkRef.current) setShrunk(false);
+          } else {
+            setKeyboardFocus(false);
+          }
+        } catch { setKeyboardFocus(false); }
         homeIdle?.onActivity();
       }}
       onBlurCapture={(event) => {
@@ -541,6 +628,23 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
         })}
       </div>
     </div>
+    {shrinkEligible && <span className="ios-mobile-nav-spacer" aria-hidden="true" />}
+    {splitSearchTab && (
+      <Button
+        className="ios-mobile-search-orb"
+        aria-label={splitSearchTab.label}
+        aria-hidden={!effectiveShrunk || undefined}
+        tabIndex={effectiveShrunk ? 0 : -1}
+        onClick={() => {
+          triggerHaptic("tap");
+          setShrunk(false);
+          swipe.clearSuppress();
+          setTab("search");
+        }}
+      >
+        <ISearch size={20} />
+      </Button>
+    )}
     {searchItem && (
       <Button className="ios-duo-search-orb" aria-label={searchItem.label} aria-current={tab === "search" ? "page" : undefined}
         onClick={() => {
