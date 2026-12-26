@@ -468,6 +468,18 @@ export default function PlayerControls({
             </div>
           )}
         </div>
+        <span className="player-control-sep" aria-hidden="true" />
+        <div className="player-volume">
+          <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
+            {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
+          </Button>
+          <div className="player-volume-slider">
+            <Input aria-label={tr("player.volume")} type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
+              style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+              onChange={(e) => onVolume(Number(e.target.value))} />
+          </div>
+        </div>
+        <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         <div className="player-speed-slot">
           <Button
             className={`player-control player-sleep-btn ${sleepOpen || sleep.mode !== "off" ? "is-on" : ""}`}
@@ -620,18 +632,6 @@ export default function PlayerControls({
             </div>
           )}
         </div>
-        <span className="player-control-sep" aria-hidden="true" />
-        <div className="player-volume">
-          <Button className="player-control" aria-label={muted ? tr("player.unmuteAudio") : tr("common.mute")} data-tooltip={tr("player.muteM")} onClick={onMute}>
-            {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
-          </Button>
-          <div className="player-volume-slider">
-            <Input aria-label={tr("player.volume")} type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
-              style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
-              onChange={(e) => onVolume(Number(e.target.value))} />
-          </div>
-        </div>
-        <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
         {onOpenShortcuts && (
           <Button className="player-control player-shortcuts-btn" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
             <IHelpCircle size={18} strokeWidth={1.7} />
