@@ -1846,7 +1846,9 @@ const VideoSurface = forwardRef<VideoHandle, Props>(function VideoSurface(
       clearStallWatchdog(true);
       stoppedByPauseRef.current = false;
       notifyRustPrefetchPause(activeHlsRouteRef.current);
+      flvRef.current?.pauseStream();
     } else {
+      flvRef.current?.resumeStream();
       const v = videoRef.current;
       if (hlsRef.current?.loadingEnabled) {
         syncStreamController(undefined, "normal");

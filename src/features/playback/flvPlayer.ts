@@ -465,7 +465,11 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
   };
 
   initMediaSource();
-  openStream(false);
+  if (opts.isActive()) {
+    openStream(false);
+  } else {
+    pausedStream = true;
+  }
 
   maintenanceTimer = setInterval(() => {
     if (!alive()) return;
