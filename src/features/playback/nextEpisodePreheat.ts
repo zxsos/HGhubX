@@ -288,7 +288,7 @@ export async function preheatHlsStart(
 ): Promise<boolean> {
   if (!rawUrl || signal.aborted) return false;
   const source = playbackSource(rawUrl, true, preferDirect);
-  if (!source.url.startsWith(`${LOCAL}/`)) return false;
+  if (source.engine === "flv" || !source.url.startsWith(`${LOCAL}/`)) return false;
 
   if (source.route.startsWith("/seg")) {
     try {
