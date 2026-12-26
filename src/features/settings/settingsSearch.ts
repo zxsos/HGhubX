@@ -25,6 +25,21 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
   "about",
 ];
 
+export type SettingClusterId = "basics" | "sourcesNetwork" | "dataDiagnostics" | "app";
+
+export type SettingCluster = {
+  readonly id: SettingClusterId;
+  readonly label: MessageKey;
+  readonly groups: readonly SettingGroup[];
+};
+
+export const SETTING_CLUSTERS: readonly SettingCluster[] = [
+  { id: "basics", label: N_("settings.cluster.basics"), groups: ["general", "playback", "content"] },
+  { id: "sourcesNetwork", label: N_("settings.cluster.sourcesNetwork"), groups: ["sources", "lan", "network"] },
+  { id: "dataDiagnostics", label: N_("settings.cluster.dataDiagnostics"), groups: ["storage"] },
+  { id: "app", label: N_("settings.cluster.app"), groups: ["about"] },
+];
+
 export type SettingsSearchEnv = {
   isMobile: boolean;
   hasLines: boolean;
@@ -77,6 +92,11 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.autoHideIdlePlaybackControls"),
       N_("settings.fadeTransparency"),
       N_("danmaku.title"),
+      N_("settings.filterHlsAds"),
+      N_("settings.subhead.playbackCore"),
+      N_("settings.subhead.playbackMedia"),
+      N_("settings.subhead.playbackAssist"),
+      N_("settings.subhead.playbackControls"),
     ],
     raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕", "定时退出", "睡眠定时", "定时关闭", "sleep timer", "timer"],
   },
@@ -125,6 +145,7 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
   storage: {
     localized: [
       N_("settings.group.storage"),
+      N_("settings.subhead.storageCache"),
       N_("settings.localLibrary"),
       N_("settings.cacheLimit"),
       N_("settings.clearCache"),
