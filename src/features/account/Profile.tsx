@@ -39,6 +39,7 @@ import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import AppUpdateDot from "../../shared/ui/AppUpdateDot";
 import { MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
+import { classifyCoverAspect, type CoverAspect } from "../../shared/ui/coverFit";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
@@ -144,6 +145,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const continueHydrateFailedRef = useRef(new Set<number>());
   const continueCoverRefreshTriedRef = useRef(new Set<string>());
   const [continueCoverFailedKeys, setContinueCoverFailedKeys] = useState<Record<string, true>>({});
+  const [continueCoverAspects, setContinueCoverAspects] = useState<Record<string, CoverAspect>>({});
   const [continueCoverRefreshTick, setContinueCoverRefreshTick] = useState(0);
   const refreshedFavorites = useRef(new Set<number>());
   const [postCache, setPostCache] = useState<Record<number, Post>>({});
@@ -436,6 +438,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     continueHydrateFailedRef.current.clear();
     continueCoverRefreshTriedRef.current.clear();
     setContinueCoverFailedKeys({});
+    setContinueCoverAspects({});
     setContinueCoverRefreshTick((n) => n + 1);
     try {
       const beforeCounts = new Map<number, number>();
@@ -1422,6 +1425,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     [continueWatchingItems],
   );
   continueWatchingIdRef.current = continueWatchingId;
+
+  const handleContinueCoverDimensions = useCallback((coverKey: string, width: number, height: number) => {
+    if (!coverKey) return;
+    const aspect = classifyCoverAspect(width, height);
+    if (!aspect) return;
+    setContinueCoverAspects((prev) => (prev[coverKey] === aspect ? prev : { ...prev, [coverKey]: aspect }));
+  }, []);
 
   const handleContinueCoverError = (id: number, failedCover: string, coverKey: string) => {
     setContinueCoverFailedKeys((previous) => (previous[coverKey] ? previous : { ...previous, [coverKey]: true }));
@@ -2624,6 +2634,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             const coverUrl = item.detail?.cover?.trim() || "";
             const coverKey = coverUrl ? `${item.row.id}:${coverUrl}:${continueCoverRefreshTick}` : "";
             const showCover = Boolean(coverKey) && !continueCoverFailedKeys[coverKey];
+            const thumbAspect = continueCoverAspects[coverKey];
             const isSingle = mode === "single";
             return (
               <Button
@@ -2636,7 +2647,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                   : `${tr("feed.continueWatching")} ${item.progressText}`}
                 className={`continue-card ${isSingle ? "is-single" : "is-rail"} pressable a-rise`}
               >
-                <span className="continue-card-thumb">
+                <span className="continue-card-thumb" data-thumb-aspect={thumbAspect}>
                   {showCover ? (
                     <>
                       <Img
@@ -2645,11 +2656,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                         fallbacks={item.detail?.cover_fallbacks}
                         alt=""
                         eager
-                        adaptive
+                        onDimensions={(w, h) => handleContinueCoverDimensions(coverKey, w, h)}
                         onError={() => handleContinueCoverError(item.row.id, coverUrl, coverKey)}
                       />
                       <span aria-hidden="true" className="continue-card-play">
-                        <IPlayF size={13} />
+                        <IPlayF size={12} />
                       </span>
                     </>
                   ) : (

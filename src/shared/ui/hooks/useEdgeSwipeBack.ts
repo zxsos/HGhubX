@@ -10,6 +10,13 @@ const COMMIT_MIN_PX = 96;
 const FLICK_MIN_PX = 40;
 const FLICK_VELOCITY = 0.45; // px/ms
 
+let lastEdgeSwipeCommitAt = -Infinity;
+
+/** Returns true right after an interactive left-edge swipe back committed, so pop reveal parallax skips double-motion. */
+export function wasRecentEdgeSwipeBack(windowMs = 180): boolean {
+  return typeof performance !== "undefined" && performance.now() - lastEdgeSwipeCommitAt < windowMs;
+}
+
 function isBlockedTarget(target: EventTarget | null, root: HTMLElement): boolean {
   let node = target instanceof HTMLElement ? target : null;
   while (node && node !== root) {
@@ -141,6 +148,7 @@ export function useEdgeSwipeBack(
       const threshold = Math.min(COMMIT_MIN_PX, width * 0.28);
       const shouldCommit = e.type === "touchend" && (dx >= threshold || (dx >= FLICK_MIN_PX && velocity >= FLICK_VELOCITY));
       if (shouldCommit) {
+        if (typeof performance !== "undefined") lastEdgeSwipeCommitAt = performance.now();
         clearStyle();
         onBackRef.current?.();
         return;

@@ -186,7 +186,11 @@ export function HorizontalShelf({
   };
 
   return (
-    <div className={`ios-shelf-wrap ${bleed ? "" : "is-contained"} ${className}`.trim()}>
+    <div
+      className={`ios-shelf-wrap ${bleed ? "" : "is-contained"} ${className}`.trim()}
+      data-tab-swipe-ignore=""
+      data-horizontal-scroll=""
+    >
       <div
         ref={railRef}
         className={`scroll-x ios-shelf-rail snap-x ${railClassName}`.trim()}

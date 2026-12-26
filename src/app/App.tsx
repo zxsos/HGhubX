@@ -49,7 +49,7 @@ import {
 } from "../features/settings/lanBridge";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { retainDarkSystemBarSurface } from "../shared/lib/systemTheme";
-import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
+import { useEdgeSwipeBack, wasRecentEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { exitDocumentFullscreen, getFullscreenElement } from "../shared/lib/fullscreen";
@@ -706,7 +706,7 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
 
 /** Hide covered pages from the compositor while keeping React state and scroll offsets intact. */
 function LayerBox({
-  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, children,
+  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, children,
 }: {
   hidden: boolean;
   inert: boolean;
@@ -715,6 +715,7 @@ function LayerBox({
   enterClass?: string;
   style?: CSSProperties;
   swipeBack?: { enabled: boolean; onBack: () => void };
+  revealOnUncover?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -722,12 +723,29 @@ function LayerBox({
   const scrollOffsetsRef = useRef<Map<HTMLElement, number>>(new Map());
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
+  const prevHiddenRef = useRef(hidden);
   const [entered, setEntered] = useState(() => !enterClass || hidden);
+  const [revealing, setRevealing] = useState(false);
   const [hasPip, setHasPip] = useState(false);
 
   useEffect(() => {
     if (hidden) setEntered(true);
   }, [hidden]);
+
+  useLayoutEffect(() => {
+    const wasHidden = prevHiddenRef.current;
+    prevHiddenRef.current = hidden;
+    if (hidden) {
+      setRevealing(false);
+      return undefined;
+    }
+    if (!wasHidden || !revealOnUncover || wasRecentEdgeSwipeBack()) return undefined;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return undefined;
+    setRevealing(true);
+    const timer = window.setTimeout(() => setRevealing(false), 260);
+    return () => window.clearTimeout(timer);
+  }, [hidden, revealOnUncover]);
 
   useEffect(() => {
     if (hidden || entered || !enterClass) return undefined;
@@ -735,6 +753,20 @@ function LayerBox({
     const timer = window.setTimeout(() => setEntered(true), 480);
     return () => window.clearTimeout(timer);
   }, [hidden, entered, enterClass]);
+
+  const entering = !hidden && !entered && !!enterClass;
+
+  useLayoutEffect(() => {
+    if (!entering) return undefined;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return undefined;
+    const prev = ref.current?.previousElementSibling;
+    if (!(prev instanceof HTMLElement) || !prev.classList.contains("ios-layer-hidden")) return undefined;
+    prev.setAttribute("data-edge-reveal", "");
+    return () => {
+      prev.removeAttribute("data-edge-reveal");
+    };
+  }, [entering]);
 
   useEffect(() => {
     const root = ref.current;
@@ -783,7 +815,6 @@ function LayerBox({
     }
   }, [hidden]);
 
-  const entering = !hidden && !entered && !!enterClass;
   const baseStyle: CSSProperties | undefined = entering
     ? { ...style, borderLeft: "1px solid var(--ios-edge)" }
     : style;
@@ -792,12 +823,16 @@ function LayerBox({
     : baseStyle;
   const boxClass = hidden
     ? (hasPip ? `${className} pointer-events-none` : `${className} ios-layer-hidden`)
-    : `${className}${entering ? ` ${enterClass}` : ""}`;
+    : `${className}${entering ? ` ${enterClass}` : ""}${revealing && !entering ? " ios-layer-reveal" : ""}`;
 
   return (
     <PageCoveredContext.Provider value={hidden}>
       <div ref={ref} inert={inert} aria-hidden={ariaHidden} className={boxClass} style={boxStyle}
-        onAnimationEnd={entering ? (e) => { if (e.target === ref.current) setEntered(true); } : undefined}>
+        onAnimationEnd={(e) => {
+          if (e.target !== ref.current) return;
+          if (entering) setEntered(true);
+          if (revealing) setRevealing(false);
+        }}>
         {children}
       </div>
     </PageCoveredContext.Provider>
@@ -924,6 +959,42 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   const warmTabsRef = useRef<Set<Tab>>(new Set());
   const prevWarmTabRef = useRef<Tab>(tab);
   const prevWarmScopeRef = useRef(sourceScope);
+  const [tabTransition, setTabTransition] = useState<{
+    entering: Tab;
+    exiting: Tab | null;
+    dir: "forward" | "backward";
+  } | null>(null);
+  const tabTransitionRef = useRef(tabTransition);
+  tabTransitionRef.current = tabTransition;
+  const prevAnimTabRef = useRef<{ tab: Tab; scope: string }>({ tab, scope: sourceScope });
+
+  useLayoutEffect(() => {
+    const prev = prevAnimTabRef.current;
+    prevAnimTabRef.current = { tab, scope: sourceScope };
+    if (covered || !pageActive || swiping || prev.scope !== sourceScope || prev.tab === tab) {
+      setTabTransition(null);
+      return undefined;
+    }
+    if (swipeVisual.suppressAnimTab === tab) {
+      setTabTransition(null);
+      return undefined;
+    }
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      setTabTransition(null);
+      return undefined;
+    }
+    const tabs = availableTabsRef.current;
+    const prevIdx = tabs.indexOf(prev.tab);
+    const nextIdx = tabs.indexOf(tab);
+    const dir: "forward" | "backward" = prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? "backward" : "forward";
+    const exiting = prev.tab !== "home" && tabs.includes(prev.tab) ? prev.tab : null;
+    setTabTransition({ entering: tab, exiting, dir });
+    const timer = window.setTimeout(() => {
+      setTabTransition((curr) => (curr?.entering === tab ? null : curr));
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [tab, covered, pageActive, swiping, sourceScope, swipeVisual.suppressAnimTab]);
 
   let effectiveWarmTabs: ReadonlySet<Tab> = EMPTY_WARM_TABS;
   if (!covered && pageActive && prevWarmScopeRef.current === sourceScope) {
@@ -973,10 +1044,10 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       current.clear();
       const inSwipe = swipingRef.current ? swipeVisibleTabsRef.current : [];
       for (const key of toHide) {
-        if (key === tab || inSwipe.includes(key)) continue;
+        if (key === tab || inSwipe.includes(key) || key === tabTransitionRef.current?.exiting) continue;
         const el = localPaneElsRef.current[key];
         if (!el) continue;
-        el.classList.remove("ios-tab-pane-warm", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
+        el.classList.remove("ios-tab-pane-warm", "ios-tab-pane-exiting", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
         el.classList.add("ios-tab-pane-hidden");
         el.inert = true;
       }
@@ -1080,16 +1151,19 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   }), []);
 
   const inSwipeView = (key: Tab) => swiping && swipeVisual.visibleTabs.includes(key);
-  const isWarmPane = (key: Tab) => !covered && tab !== key && !inSwipeView(key) && effectiveWarmTabs.has(key);
+  const isExitingPane = (key: Tab) => !covered && !swiping && tabTransition?.exiting === key && tab !== key;
+  const isWarmPane = (key: Tab) => !covered && tab !== key && !inSwipeView(key) && !isExitingPane(key) && effectiveWarmTabs.has(key);
   const mounted = (key: Tab) => availableTabs.includes(key)
-    && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key));
+    && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key) || isExitingPane(key));
   const paneClass = (key: Tab) => {
     const isActivePane = tab === key;
     const isSwipeVisible = inSwipeView(key);
+    const exiting = isExitingPane(key);
     const warm = isWarmPane(key);
-    if (!isActivePane && !isSwipeVisible && !warm) return "absolute inset-0 ios-tab-pane-hidden";
+    if (!isActivePane && !isSwipeVisible && !exiting && !warm) return "absolute inset-0 ios-tab-pane-hidden";
     const bgClass = key === "home" ? "bg-black overflow-hidden" : "bg-bg overflow-hidden";
     const activeClass = key === "home" ? "" : "ios-tab-active";
+    if (exiting) return `absolute inset-0 ${bgClass} ios-tab-pane-exiting pointer-events-none`.trim();
     if (warm) return `absolute inset-0 ${activeClass} ${bgClass} ios-tab-pane-warm`.trim();
     const suppressAnim = swipeVisual.suppressAnimTab === key || restoredTab === key || (wasCoveredRef.current && !covered);
     const swipeClass = swiping
@@ -1100,14 +1174,24 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     const pointerClass = swiping || !isActivePane ? "pointer-events-none" : "";
     return `absolute inset-0 ${activeClass} ${bgClass} ${swipeClass} ${pointerClass}`.trim();
   };
+  const paneEnterAttr = (key: Tab): "forward" | "backward" | "fade" | undefined => {
+    if (swiping || covered || tabTransition?.entering !== key) return undefined;
+    const suppressAnim = swipeVisual.suppressAnimTab === key || restoredTab === key || (wasCoveredRef.current && !covered);
+    if (suppressAnim) return undefined;
+    return key === "home" ? "fade" : tabTransition.dir;
+  };
+  const paneExitAttr = (key: Tab): "forward" | "backward" | undefined => {
+    if (!isExitingPane(key) || !tabTransition) return undefined;
+    return tabTransition.dir;
+  };
   // First visits mount on demand; subsequent switches preserve queries, scroll and playback state.
   // DialogFrame's syncBackground() owns modal inertness so portals inside fullscreenElement never inherit ancestor inert.
   return (
-    <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
-      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || (tab !== "home" && !isWarmPane("home"))} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || (tab !== "search" && !isWarmPane("search"))} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || (tab !== "category" && !isWarmPane("category"))} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || (tab !== "profile" && !isWarmPane("profile"))} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
+    <LayerBox hidden={covered} inert={covered} ariaHidden={covered} revealOnUncover={tab !== "home"} className="absolute inset-0">
+      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} data-tab-enter={paneEnterAttr("home")} data-tab-exit={paneExitAttr("home")} className={paneClass("home")} inert={covered || (tab !== "home" && !isWarmPane("home"))} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} data-tab-enter={paneEnterAttr("search")} data-tab-exit={paneExitAttr("search")} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || (tab !== "search" && !isWarmPane("search"))} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} data-tab-enter={paneEnterAttr("category")} data-tab-exit={paneExitAttr("category")} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || (tab !== "category" && !isWarmPane("category"))} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} data-tab-enter={paneEnterAttr("profile")} data-tab-exit={paneExitAttr("profile")} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || (tab !== "profile" && !isWarmPane("profile"))} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
     </LayerBox>
   );
 });
@@ -1331,6 +1415,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             const overlayOpen = loginOpen || sourceOverlayOpen;
             return (
               <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
+                revealOnUncover={p.kind !== "feed"}
                 className="absolute inset-0 bg-bg isolate"
                 enterClass={(platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in"}
                 style={{ zIndex: 30 + i }}
@@ -1557,6 +1642,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
             const overlayOpen = loginOpen || sourceOverlayOpen;
             return (
               <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
+                revealOnUncover={p.kind !== "feed"}
                 className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
                 style={{ zIndex: 30 + i }}>
                 <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} />

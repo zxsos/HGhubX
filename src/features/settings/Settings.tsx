@@ -1316,7 +1316,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const columnClass = wideDesktop ? "ios-settings-column is-wide-rail" : "ios-settings-column";
 
   return (
-    <div ref={pageRef} className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
+    <div ref={pageRef} className={`ios-page ios-settings-page ${showBack ? "has-glass-header" : ""} absolute inset-0 bg-bg flex flex-col`}>
       {showBack ? (
         <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
           <div className={`ios-subpage-bar ${columnClass}`}>
@@ -1331,7 +1331,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           </div>
         </div>
       )}
-      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={handleScroll}>
+      <div ref={scrollRef} data-settings-scroll className="ios-page-body ios-settings-body flex-1 min-h-0 scroll-y" onScroll={handleScroll}>
         <div ref={contentRef} className={`${columnClass} ios-settings-content`}>
           <div className="ios-settings-search">
             <LocalSearchInput
