@@ -188,9 +188,9 @@ html:not(.theme-md3) .ios-poster-art .ios-image-fg { transition:transform .32s v
 }
 .ios-poster-badge { position:absolute; z-index:2; top:7px; left:7px; display:inline-flex; align-items:center; min-height:19px; height:19px; max-width:calc(100% - 14px); padding:0 6px; background:rgb(10 12 18 / .78); color:#f4f6fa; border:1px solid rgb(255 255 255 / .14); border-radius:5px; font-size:10.5px; font-weight:var(--hg-fw-600, 600); line-height:1; letter-spacing:.01em; }
 .ios-poster-badge.is-update { background:linear-gradient(135deg,#0284c7,#0ea5e9); color:#fff; border-color:rgb(255 255 255 / .28); font-weight:var(--hg-fw-650, 650); }
-.ios-poster-art.has-score-badge .ios-poster-badge { max-width:calc(100% - 58px); }
+.ios-poster-art.has-score-badge .ios-poster-badge { max-width:calc(100% - 64px); }
 .ios-poster-badges { position:absolute; z-index:2; top:7px; left:7px; display:flex; flex-wrap:wrap; align-items:center; gap:3px; max-width:calc(100% - 14px); pointer-events:none; }
-.ios-poster-art.has-score-badge .ios-poster-badges { max-width:calc(100% - 58px); }
+.ios-poster-art.has-score-badge .ios-poster-badges { max-width:calc(100% - 64px); }
 .ios-poster-art.has-selection-badge .ios-poster-badge,
 .ios-poster-art.has-selection-badge .ios-poster-badges { max-width:calc(100% - 46px); }
 @media (max-width:389px) {
@@ -964,8 +964,8 @@ html.theme-light .ios-sort-menu button[aria-checked=true] { color:color-mix(in s
   .ios-collection-links.ios-category-links[data-count="5"] > .ios-collection-link:nth-child(n+3) .ios-collection-title { font-size:12px; }
   .ios-segmented-items>.ios-button { padding:6px 2px; font-size:11px; }
   .ios-poster-badge { padding:0 6px; font-size:10.5px; }
-  .ios-score-badge { padding:0 5.5px; font-size:10.5px; }
-  .ios-poster-art.has-score-badge .ios-poster-badge { max-width:calc(100% - 60px); }
+  .ios-score-badge { padding:0 5px; font-size:10.5px; }
+  .ios-poster-art.has-score-badge .ios-poster-badge { max-width:calc(100% - 64px); }
 }
 .ios-page-body { scrollbar-gutter:auto; }
 /* Settings uses --ios-content-max (1380px) on desktop with master-detail rail.
