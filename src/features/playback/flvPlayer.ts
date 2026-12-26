@@ -201,7 +201,7 @@ export function createFlvPlayer(opts: FlvPlayerOptions): FlvPlayerHandle {
         sb.mode = "segments";
         sb.addEventListener("updateend", () => {
           if (!alive()) return;
-          if (!readyNotified && kind === "video" && hasReceivedMedia) {
+          if (!readyNotified && (kind === "video" || !tracks.video) && hasReceivedMedia) {
             readyNotified = true;
             retryCount = 0;
             opts.onReady();
