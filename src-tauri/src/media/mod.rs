@@ -154,7 +154,7 @@ mod tests {
     async fn live_play_chain() {
         let url = crate::env::var("TEST_HLS_URL").expect("需要设置 HGHUBX_TEST_HLS_URL");
         println!("play url: {}", &url[..url.len().min(90)]);
-        let (_, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
+        let (_, _, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
         let text = String::from_utf8_lossy(&bytes);
         println!(
             "raw playlist len={} head={}",

@@ -12,6 +12,8 @@
 校验（见 [network-proxy-media.md](network-proxy-media.md)）。播放器只消费已经通过
 作用域/标签检查的地址。
 
+`api_play` 返回的播放 URL 可能含临时会话片段。将完整地址作为不透明值编码到本地媒体路由，勿删除片段、拼接凭据或在后续播放中复用旧地址。会话过期后应重新获取播放信息，不增加播放器恢复次数。
+
 ## 事实来源
 
 - Feed 调用方：[`src/features/feed/Feed.tsx`](../../src/features/feed/Feed.tsx) 中的

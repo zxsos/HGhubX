@@ -88,6 +88,7 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
   - `kind: "bytes"`：指定 `target`（默认 `"segment"`，可选 `"playlist"`/`"all"`）与 1～8 步有序 `steps`（`strip-prefix`、`magic-scan`、`png-chunk`、`decompress`（`gzip`/`zlib`/`deflate-raw`）、`xor`、`rc4`、`aes`（`cbc`/`ctr`/`ecb`，AES-128/192/256，`pkcs7`/`none`，可选 `offset`/`limit`））；全流为 `xor` 或 `aes` CTR 时直接支持原生 HTTP `Range` 随机访问窗口解密，且可与 `mp4-cenc` 串联组合（先执行字节变换再解 CENC）。
   宿主在返回前端前一律剥离原始 `inlinePlaylists`/`playlist`/`playlistHevc`/`playlistBaseUrl`、各画质项的 `playlist`/`playlistBaseUrl` 及 `hlsKey`/`decrypt` 字段，仅在内存中绑定当前源与请求作用域（LRU 有界且随清缓存/切线/切源/代理变更清空，绝不落盘或写入日志）；
   `headers` 仅白名单放行合法 `https://` `Referer`（不含控制字符、认证信息或本机/私网主机）、单行可打印 ASCII `User-Agent`（最多 256 字节）与合法 RFC 6454 `http(s)` `Origin`（不含路径、查询串、认证信息或本机/私网主机），`Cookie`、`Authorization` 与其他任意请求头都会被宿主剥离丢弃；有效头仅缓存在短生命周期有界表中供本流 `/hls`、`/seg` 代理附带，并在切换线路、代理或视频源时清空。
+  **播放会话 Cookie**：如果取播放地址时还要建立会话，在同一次 `playback()` 里用 `host.fetch` 或 `host.fetchAsync` 发起原生 HTTPS 请求，等待成功响应后返回播放 URL 即可。宿主从业务源允许的响应中读取新下发的 `Set-Cookie`，仅在其协议、主机、端口及 Cookie 路径和有效期匹配时，供对应的媒体请求使用。主清单、子清单、分片和 Range 均适用；跨域 CDN、封面和其他播放不会借用此会话。不要把 Cookie 放进返回值、URL 或插件存储。仅在 `detail()` 中请求、读取浏览器 Cookie 或复用上次播放地址，均不会建立本次媒体会话。
   声明 `capabilities.playback.mp4` 提供 MP4 等直链时，上游建议支持标准 HTTP `Range` 请求以便拖动与分段加载；
   声明 `capabilities.playback.danmaku: true` 时，`PlayInfo` 可额外返回可选 `danmaku`：支持 `https://` 地址字符串、`{ url, headers?, format? }` 对象（`headers` 沿用同一白名单清洗）、`{ items }` 对象或非空弹幕条目数组；
   `capabilities.playback.subtitles` 为保留字段，当前客户端暂未消费外挂字幕。

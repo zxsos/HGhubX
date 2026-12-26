@@ -1757,6 +1757,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cc",
+ "cookie",
  "dom_query",
  "flate2",
  "getrandom 0.3.4",
