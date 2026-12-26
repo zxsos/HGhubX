@@ -6,7 +6,7 @@ import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { sourceDisplayName } from "../../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
-import { PageCoveredContext } from "../../shared/model/pageVisibility";
+import { PageCoveredContext, PageEnteringContext } from "../../shared/model/pageVisibility";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -78,6 +78,27 @@ const FIXED_PLAYBACK_RATE_GROUPS = [{
   options: PLAYBACK_RATES.map((rate) => ({ value: String(rate), label: `${rate}×` })),
 }] as const;
 
+// 展开时复用在途读取，后台补读跳过已请求项；数据变更则以最新一轮为准。
+function summaryReader<T>(load: () => Promise<T>, apply: (value: T) => void, fail?: () => void) {
+  let latest: { pending: boolean } | undefined;
+  const read = async (reason: "initial" | "open" | "refresh" = "refresh") => {
+    if (reason === "initial" && latest) return;
+    if (reason === "open" && latest?.pending) return;
+    const current = { pending: true };
+    latest = current;
+    try {
+      const value = await load();
+      if (current === latest) apply(value);
+    } catch {
+      if (current === latest) fail?.();
+    } finally {
+      current.pending = false;
+    }
+  };
+  read.reset = () => { latest = undefined; };
+  return read;
+}
+
 function useDelayedUnmount(open: boolean): boolean {
   const [rendered, setRendered] = useState(open);
   useEffect(() => {
@@ -144,6 +165,8 @@ function SettingsOptionPicker({
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "content" }) {
   const covered = useContext(PageCoveredContext);
+  const entering = useContext(PageEnteringContext);
+  const deferSummaries = isMobile && (entering || covered);
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
   const sleepTimer = useSleepTimer();
@@ -242,14 +265,14 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   useLayoutEffect(() => {
     const el = pageRef.current;
-    if (!el) return;
+    if (!el || !wide) return;
     const syncWidth = () => setContainerWide(el.clientWidth >= 760 && el.clientHeight > 520);
     syncWidth();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(syncWidth);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [wide]);
 
   useEffect(() => {
     if (!wideDesktop) return;
@@ -301,9 +324,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  useEffect(() => {
-    setSearchCollapsed(new Set());
-  }, [normalizedSearch]);
+  const changeSearch = (value: string) => {
+    if (searchCollapsed.size && value.trim() !== normalizedSearch) setSearchCollapsed(new Set());
+    setSearchQuery(value);
+  };
+
   useEffect(() => {
     if (!initialGroup) return;
     setActiveGroup(initialGroup);
@@ -323,25 +348,26 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const sourceOrganization = useSourceOrganization();
   const sourceHint = activeSource ? `${sourceDisplayName(activeSource, sourceOrganization)} v${activeSource.version}` : "";
-  const readLine = useCallback(() => {
-    api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo")));
-  }, []);
-  const refreshPeers = useCallback(() => {
-    void api.lanListPeers().then((list) => setPairedCount(list.length)).catch(() => {
-      void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
-    });
-  }, []);
-  const readCache = useCallback(() =>
-    api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {}),
-  []);
-  const readCookies = useCallback(() =>
-    api.sourceCookieListAll()
-      .then((list) => {
-        const cookies = list.reduce((sum, item) => sum + (item.status.cookieCount || 0), 0);
-        setCookieSummary({ sources: list.length, cookies });
-      })
-      .catch(() => {}),
-  []);
+  const readLine = useMemo(() => summaryReader(
+    api.lineState,
+    (state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); },
+    () => setLineError(tr("settings.failedToReadLineTapTo")),
+  ), []);
+  const refreshPeers = useMemo(() => summaryReader(
+    () => api.lanListPeers().catch(() => api.tvPeerList()),
+    (list) => setPairedCount(list.length),
+  ), []);
+  const readCache = useMemo(() => summaryReader(
+    api.cacheStats,
+    (stats) => { if (stats && typeof stats.usedBytes === "number") setCacheInfo(stats); },
+  ), []);
+  const readCookies = useMemo(() => summaryReader(
+    api.sourceCookieListAll,
+    (list) => {
+      const cookies = list.reduce((sum, item) => sum + (item.status.cookieCount || 0), 0);
+      setCookieSummary({ sources: list.length, cookies });
+    },
+  ), []);
   const formatCacheBytes = (bytes: number) => {
     if (bytes >= 1024 * 1024 * 1024) {
       return `${(bytes / (1024 * 1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 * 1024 ? 1 : 2).replace(/\.0+$/, "")} GB`;
@@ -356,17 +382,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     ? (cacheInfo.unlimited || cacheInfo.limitMb === 0 ? 0 : (cacheInfo.limitMb ?? Math.round(cacheInfo.limitBytes / (1024 * 1024))))
     : 128;
   const cacheUnlimited = cacheLimitMb === 0;
-  // Defer heavy section summary IPCs (disk cache scan, LAN peers, playback log) past first paint.
+  // 手机进场结束后再排空闲任务；主动展开不等待，离场或遮盖时取消排队。
+  const deferLineRead = isMobile && capabilities.lines;
   useEffect(() => {
+    if (deferSummaries) return;
     let cancelled = false;
     let timerId: number | undefined;
     let idleId: number | undefined;
     const run = () => {
       if (cancelled) return;
+      if (deferLineRead) void readLine("initial");
       void initPlaybackLog();
-      refreshPeers();
-      void readCache();
-      void readCookies();
+      void refreshPeers("initial");
+      void readCache("initial");
+      void readCookies("initial");
     };
     if (typeof window.requestIdleCallback === "function") {
       idleId = window.requestIdleCallback(run, { timeout: 220 });
@@ -376,36 +405,39 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
-      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
-        window.cancelIdleCallback(idleId);
-      }
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
     };
-  }, [refreshPeers, readCache, readCookies]);
+  }, [deferSummaries, deferLineRead, readLine, refreshPeers, readCache, readCookies]);
   useEffect(() => {
-    const onCookiesUpdated = () => { void readCookies(); };
+    const onCookiesUpdated = () => {
+      if (deferSummaries) readCookies.reset();
+      else void readCookies();
+    };
     window.addEventListener("hg:source-cookies-updated", onCookiesUpdated);
     return () => window.removeEventListener("hg:source-cookies-updated", onCookiesUpdated);
-  }, [readCookies]);
+  }, [deferSummaries, readCookies]);
   useEffect(() => {
-    const syncNetwork = () => { if (capabilities.lines) readLine(); setAutoLineOn(autoLineEnabled()); };
-    setAutoLineOn(autoLineEnabled());
-    let rafId: number | null = null;
-    if (capabilities.lines) {
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        readLine();
-      });
+    const syncNetwork = () => {
+      if (deferSummaries) readLine.reset();
+      else if (capabilities.lines) void readLine();
+      setAutoLineOn(autoLineEnabled());
+    };
+    let rafId: number | undefined;
+    if (!capabilities.lines) {
+      readLine.reset();
+    } else if (!isMobile) {
+      rafId = window.requestAnimationFrame(() => { void readLine("initial"); });
     }
     window.addEventListener("hg:line-changed", syncNetwork);
     window.addEventListener("hg:auto-line-changed", syncNetwork);
     window.addEventListener("hg:source-changed", syncNetwork);
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (rafId !== undefined) window.cancelAnimationFrame(rafId);
       window.removeEventListener("hg:line-changed", syncNetwork);
       window.removeEventListener("hg:auto-line-changed", syncNetwork);
       window.removeEventListener("hg:source-changed", syncNetwork);
     };
-  }, [capabilities.lines, readLine]);
+  }, [capabilities.lines, deferSummaries, readLine]);
 
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
@@ -484,9 +516,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
-  useEffect(() => {
-    if (searchActive && visibleGroupSet.has("storage")) void refreshPlaybackLogStatus();
-  }, [searchActive, visibleGroupSet]);
   useEffect(() => {
     if (visibleGroups.length && !visibleGroups.includes(activeGroup)) {
       setActiveGroup(visibleGroups[0]);
@@ -568,15 +597,36 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     if (networkVisible) setNetworkGroupVisited(true);
   }, [networkVisible]);
 
+  // 搜索自动展开只补齐尚未派发的摘要，不因摘要返回后命中列表重算而反复刷新。
+  const searchStorage = searchActive && !covered && visibleGroupSet.has("storage");
+  const searchLan = isMobile && searchActive && lanVisible;
+  const searchLines = deferLineRead && searchActive && sourcesVisible;
+  useEffect(() => {
+    if (searchStorage && isMobile) {
+      void readCache("initial");
+      void readCookies("initial");
+    }
+    if (searchLan) void refreshPeers("initial");
+    if (searchLines) void readLine("initial");
+  }, [searchStorage, searchLan, searchLines, readCache, readCookies, refreshPeers, readLine]);
+  useEffect(() => {
+    if (searchStorage) void refreshPlaybackLogStatus();
+  }, [searchStorage]);
+
+  const readGroup = (group: SettingGroup) => {
+    if (group === "storage") {
+      void readCache("open");
+      void readCookies("open");
+      if (playbackLog.ready) void refreshPlaybackLogStatus();
+      else void initPlaybackLog();
+    }
+    if (group === "lan") void refreshPeers("open");
+    if (group === "sources" && capabilities.lines && !lineLoaded) void readLine("open");
+  };
+
   const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
-    if (group === "storage") {
-      void readCache();
-      void readCookies();
-      void initPlaybackLog().then(() => refreshPlaybackLogStatus());
-    }
-    if (group === "lan") refreshPeers();
-    if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
+    readGroup(group);
     if (masterDetail) {
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
@@ -664,11 +714,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         active={masterDetail ? activeGroup === group : isOpen}
         clustered={clustered}
         directAction={directAction}
-        eagerMount={group === "storage"}
+        eagerMount={!isMobile && group === "storage"}
         onToggle={() => {
           if (directAction) {
             if (group === "lan") {
-              refreshPeers();
+              readGroup(group);
               setLanOpen(true);
             } else if (group === "sources") {
               setSourceOpen(true);
@@ -676,15 +726,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             return;
           }
           const opening = !isOpen;
-          if (opening) {
-            if (group === "storage") {
-              void readCache();
-              void readCookies();
-              void initPlaybackLog().then(() => refreshPlaybackLogStatus());
-            }
-            if (group === "lan") refreshPeers();
-            if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
-          }
+          if (opening) readGroup(group);
           if (searchActive) {
             setSearchCollapsed((previous) => {
               const next = new Set(previous);
@@ -1337,7 +1379,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             <LocalSearchInput
               ref={searchInputRef}
               value={searchQuery}
-              onChange={setSearchQuery}
+              onChange={changeSearch}
               placeholder={tr("settings.searchSettingsPending")}
               ariaLabel={tr("settings.searchSettings")}
               clearLabel={tr("common.clearSearch")}
@@ -1380,7 +1422,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                   icon={<ISearch size={24} />}
                   title={tr("settings.noMatchingSettingsFound")}
                   action={tr("common.clearSearch")}
-                  onAction={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
+                  onAction={() => { changeSearch(""); searchInputRef.current?.focus(); }}
                 />
               ) : mobileClustered ? (
                 SETTING_CLUSTERS.map((cluster) => {

@@ -2,7 +2,7 @@ import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
 import { Button } from "../shared/ui/ios/controls";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
-import { PageCoveredContext } from "../shared/model/pageVisibility";
+import { PageCoveredContext, PageEnteringContext } from "../shared/model/pageVisibility";
 import {
   clearDesktopVideoDimensions,
   exitPortraitDock,
@@ -89,7 +89,30 @@ const RankPage = lazy(() => import("../features/search/Search").then(module => (
 const Category = lazy(() => import("../features/category/Category"));
 const ChannelPage = lazy(() => import("../features/category/Category").then(module => ({ default: module.ChannelPage })));
 const Profile = lazy(() => import("../features/account/Profile"));
-const SettingsPage = lazy(() => import("../features/settings/Settings"));
+const loadSettings = () => import("../features/settings/Settings");
+const LazySettingsPage = lazy(loadSettings);
+
+// Only warm the code chunk. Never mount settings, start IPC or cache a failed import.
+let WarmSettingsPage: typeof import("../features/settings/Settings").default | undefined;
+function useWarmSettings(active: boolean) {
+  useEffect(() => {
+    if (!isMobile || !active || WarmSettingsPage) return;
+    let idle: number | undefined;
+    const warm = () => {
+      if (!WarmSettingsPage) void loadSettings().then(module => { WarmSettingsPage = module.default; }).catch(() => {});
+    };
+    const delay = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idle = window.requestIdleCallback(warm, { timeout: 1200 });
+      } else warm();
+    }, 300);
+    return () => {
+      window.clearTimeout(delay);
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+    };
+  }, [active]);
+}
+
 const SourceQuickSwitcher = lazy(() => import("../features/settings/SourceQuickSwitcher"));
 const SourceManager = lazy(() => import("../features/settings/SourceManager"));
 const LinePicker = lazy(() => import("../features/settings/LinePicker"));
@@ -691,7 +714,11 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
   if (page.kind === "channel") return <ChannelPage cate={page.cate} name={page.name} onBack={onBack} wide={wide} />;
   if (page.kind === "ranks") return capabilities.catalog.rankings
     ? <RankPage active={top && !overlayOpen} onBack={onBack} wide={wide} /> : unsupported;
-  if (page.kind === "settings") return <SettingsPage onBack={onBack} wide={wide} initialSection={page.section} />;
+  if (page.kind === "settings") {
+    // An already downloaded chunk still suspends on the first React.lazy render.
+    const SettingsPage = WarmSettingsPage ?? LazySettingsPage;
+    return <SettingsPage onBack={onBack} wide={wide} initialSection={page.section} />;
+  }
   if (page.kind === "posts") return capabilities.posts ? <PostsPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "post") return capabilities.posts ? <PostDetail id={page.id} onBack={onBack} active={top && !overlayOpen} /> : unsupported;
   if (page.kind === "topics") return capabilities.catalog.topics ? <TopicsPage onBack={onBack} wide={wide} /> : unsupported;
@@ -706,13 +733,14 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
 
 /** Hide covered pages from the compositor while keeping React state and scroll offsets intact. */
 function LayerBox({
-  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, children,
+  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, onExited, children,
 }: {
   hidden: boolean;
   inert: boolean;
   ariaHidden: boolean;
   className: string;
   enterClass?: string;
+  onExited?: () => void;
   style?: CSSProperties;
   swipeBack?: { enabled: boolean; onBack: () => void };
   revealOnUncover?: boolean;
@@ -724,7 +752,8 @@ function LayerBox({
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
   const prevHiddenRef = useRef(hidden);
-  const [entered, setEntered] = useState(() => !enterClass || hidden);
+  const [entered, setEntered] = useState(() => !enterClass || hidden ||
+    (enterClass === "hg-settings-enter" && prefersReducedMotion()));
   const [revealing, setRevealing] = useState(false);
   const [hasPip, setHasPip] = useState(false);
 
@@ -754,7 +783,17 @@ function LayerBox({
     return () => window.clearTimeout(timer);
   }, [hidden, entered, enterClass]);
 
-  const entering = !hidden && !entered && !!enterClass;
+  const entering = !hidden && !onExited && !entered && !!enterClass;
+  useLayoutEffect(() => {
+    if (!onExited) return;
+    // A back press during push must not jump to the pop keyframe at full width.
+    if (!entered) {
+      onExited();
+      return;
+    }
+    const timer = window.setTimeout(onExited, 300);
+    return () => window.clearTimeout(timer);
+  }, [entered, onExited]);
 
   useLayoutEffect(() => {
     if (!entering) return undefined;
@@ -826,17 +865,74 @@ function LayerBox({
     : `${className}${entering ? ` ${enterClass}` : ""}${revealing && !entering ? " ios-layer-reveal" : ""}`;
 
   return (
-    <PageCoveredContext.Provider value={hidden}>
+    <PageCoveredContext.Provider value={hidden || !!onExited}>
       <div ref={ref} inert={inert} aria-hidden={ariaHidden} className={boxClass} style={boxStyle}
         onAnimationEnd={(e) => {
           if (e.target !== ref.current) return;
+          if (onExited) { onExited(); return; }
           if (entering) setEntered(true);
           if (revealing) setRevealing(false);
         }}>
-        {children}
+        <PageEnteringContext.Provider value={entering && enterClass === "hg-settings-enter"}>
+          {children}
+        </PageEnteringContext.Provider>
       </div>
     </PageCoveredContext.Provider>
   );
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
+// pop() stays synchronous for every back path. Only the outgoing visual layer
+// survives, under the same React key, with input, accessibility and work disabled.
+function MobilePageStack({ stack, pop, wide, overlayOpen, fs, profileScope }: {
+  stack: Page[];
+  pop: () => void;
+  wide: boolean;
+  overlayOpen: boolean;
+  fs: boolean;
+  profileScope: string | null;
+}) {
+  const root = stack[0];
+  const settings = profileScope && root?.kind === "settings" && !root.section ? root : null;
+  const [held, setHeld] = useState<{ page: Page; scope: string } | null>(null);
+  const exiting = held && stack.length === 0 && held.scope === profileScope && !overlayOpen
+    && !fs && !wasRecentEdgeSwipeBack() && !prefersReducedMotion() ? held.page : null;
+  // Derive the retained key before reconciliation, never remount a popped page.
+  if (settings && profileScope && stack.length === 1) {
+    if (held?.page !== settings || held.scope !== profileScope) setHeld({ page: settings, scope: profileScope });
+  } else if (held && !exiting) {
+    setHeld(null);
+  }
+  const finish = useCallback(() => {
+    setHeld(value => value?.page === exiting ? null : value);
+  }, [exiting]);
+  const layers = exiting ? [exiting] : stack;
+  const pages = layers.map((p, i) => {
+    const top = i === layers.length - 1;
+    const interactive = top && !exiting;
+    const enterClass = p === settings ? "hg-settings-enter"
+      : (platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in";
+    return (
+      <LayerBox key={p.key} hidden={!top} inert={!interactive} ariaHidden={!interactive || overlayOpen}
+        revealOnUncover={p.kind !== "feed"}
+        className={`absolute inset-0 bg-bg isolate${exiting ? " hg-settings-exit" : ""}`}
+        enterClass={enterClass}
+        onExited={exiting ? finish : undefined}
+        style={{ zIndex: exiting ? 60 : 30 + i }}
+        swipeBack={p.kind === "feed" ? undefined : { enabled: interactive && !overlayOpen && !fs, onBack: pop }}>
+        <StackPage page={p} onBack={pop} wide={wide} top={interactive} bottomInset={0} overlayOpen={overlayOpen} />
+      </LayerBox>
+    );
+  });
+  // Swallow repeat taps while the inert page is still covering Profile and its tab bar.
+  if (exiting) pages.push(
+    <div key="settings-pop-shield" aria-hidden="true" data-tab-swipe-ignore=""
+      className="absolute inset-0 touch-none" style={{ zIndex: 59 }} />,
+  );
+  return pages;
 }
 
 const HomeTabPane = memo(function HomeTabPane({ sourceScope, active, bottomInset, onHome }: {
@@ -1374,10 +1470,9 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
     && !duoSideNav;
   const showTabBar = !fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar;
   const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar || androidNavRail ? 0 : (shortLandscape ? 56 : 78);
-  /* 栈页（从搜索/分类/我的进入的播放页、图文页）没有底栏，
-     底部只让出安全区。之前多留了 20px，视频底边会露出一条
-     「底栏」似的窄缝（底部的压暗渐变到不了屏幕最底）。 */
-  const stackInset = 0;
+  const profileScope = tab === "profile" && activeSource
+    ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : null;
+  useWarmSettings(!!profileScope && pageActive);
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
   const showMobileSourceStrip =
     !capabilities.home && !capabilities.search && !fs && !clean && !locked && stack.length === 0
@@ -1410,20 +1505,8 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             </DuoSeatedDeckContext.Provider>
           </HomeNavIdleContext.Provider>
 
-          {stack.map((p, i) => {
-            const top = i === stack.length - 1;
-            const overlayOpen = loginOpen || sourceOverlayOpen;
-            return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
-                revealOnUncover={p.kind !== "feed"}
-                className="absolute inset-0 bg-bg isolate"
-                enterClass={(platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in"}
-                style={{ zIndex: 30 + i }}
-                swipeBack={p.kind === "feed" ? undefined : { enabled: top && !overlayOpen && !fs, onBack: pop }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} overlayOpen={overlayOpen} />
-              </LayerBox>
-            );
-          })}
+          <MobilePageStack stack={stack} pop={pop} wide={wide} profileScope={profileScope}
+            overlayOpen={loginOpen || sourceOverlayOpen} fs={fs} />
 
           {showTabBar &&
             <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} navRail={androidNavRail} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}

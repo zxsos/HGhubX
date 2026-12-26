@@ -269,6 +269,7 @@
 | 2026-12-26 | 快切器分组筛选默认回到「全部」 | 每次打开「切换视频源」都要先点一次「全部」才能看到其他分组的源，靠后的分组还要手动滑胶囊条去找 | 面板关闭时把分组筛选重置为 `"all"`，且从未按启用源派生默认值 | 筛选默认值应从当前启用源派生、每次打开重算一次并只应用一次（手动切换后不再覆盖）；横向胶囊条需把选中项滚到可视中间 | [快切器](../src/features/settings/SourceQuickSwitcher.tsx)，常驻回归待核实 |
 | 2026-12-26 | 设置页无障碍降级遗漏 | 强制颜色模式下设置页仍用主题色、侧栏激活态半透明渐变覆盖系统高亮色；减少动效下新增动画层的 `will-change` 仍保留 | 降级规则只覆盖了已存在的选择器与 `animation`，新增表面与 `will-change` 未纳入 | 新增玻璃表面与动效层必须同时登记到三块降级（低透明度/高对比度、强制颜色、不支持 `backdrop-filter`）与减少动效块；动画选择器关动画时一并复位 `will-change` | [组件样式](../src/styles/ios.css)，常驻回归待核实 |
 | 2026-12-26 | HEVC 不可解码时「有声画面不动」 | 源同时提供 `main` 与 `hevc` 时播放出声音但画面静止，Windows、手机与 TV 均出现，无报错、无回退；TV 手动切「高清 HEVC」可绕过选流策略重现同一故障 | `preferHevc` 默认为真且选流前从不探测 HEVC 解码能力；MP4 容器可解析、音频轨正常而视频轨静默失败，`video.error` 为空，`onError` 上的 `pickFallbackQuality` 回退链永不启动 | 选流前探测 HEVC 解码能力，能力缺失且存在 `main` 时不选 HEVC（含手动切换路径，TV `changeQuality` 直读 `streams.hevc` 须单独守卫）；仅 HEVC 的源不拦截；解码静默失败不能依赖 `error` 事件兜底 | [能力探测](../src/features/playback/hevcCapability.ts)、[选流](../src/features/playback/qualityPolicy.ts)，常驻回归待核实 |
+| 2026-12-26 | 手机设置转场 | 从「我的」进入时摘要刷新与玻璃合成重叠，普通返回只见底页回位 | 空闲回调可能早于动画结束，折叠面板提前挂载，出栈直接卸载顶页 | 进场结束后再排空闲读取；移动期间保留玻璃外观但暂停背景取样，逻辑出栈与退场分开，手势提交不重复播放 | [移动页面栈](../src/app/App.tsx)、[设置](../src/features/settings/Settings.tsx)、[动效](../src/styles/ios.css) |
 
 新回归的追加方式：
 

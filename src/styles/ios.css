@@ -586,6 +586,15 @@ html.theme-light .ios-settings-range::-moz-range-thumb { background:#fff; border
 .pressable:active { scale:.965; }
 
 .a-rise { animation:motion-rise .28s var(--motion-glide) both; }
+/* A single opaque sheet travels over Profile; the backdrop never fades through it. */
+@keyframes settings-push { from { transform:translate3d(100%,0,0); } to { transform:none; } }
+@keyframes settings-pop { from { transform:none; } to { transform:translate3d(100%,0,0); } }
+.hg-settings-enter,.hg-settings-exit {
+  animation:settings-push .22s cubic-bezier(.2,.75,.25,1) both;
+  will-change:transform;
+  box-shadow:-3px 0 10px rgb(0 0 0 / .14);
+}
+.hg-settings-exit { animation-name:settings-pop; animation-timing-function:cubic-bezier(.4,0,.6,1); pointer-events:none; }
 .a-page-in { animation:motion-page-in .28s var(--motion-glide) both; will-change:transform,opacity; box-shadow:-14px 0 36px rgb(0 0 0 / .30); }
 html.theme-light .a-page-in { box-shadow:-12px 0 28px rgb(16 22 36 / .14); }
 .win-page-in { animation:motion-win-page-in .22s var(--motion-glide) both; will-change:transform,opacity; }
@@ -633,7 +642,7 @@ html.theme-light .a-page-in { box-shadow:-12px 0 28px rgb(16 22 36 / .14); }
 }
 
 @media(prefers-reduced-motion:reduce) {
-  .ios-page-heading,.a-rise,.a-page-in,.win-page-in,.ios-layer-reveal,.ios-tab-active,[data-tab-pane][data-tab-enter],[data-tab-pane][data-tab-exit],.a-toast,.ios-overlay.is-open .ios-dialog,.ios-overlay-sheet.is-open .ios-dialog,.ios-overlay.is-closing .ios-dialog { animation:none!important; will-change:auto!important; }
+  .ios-page-heading,.a-rise,.a-page-in,.hg-settings-enter,.hg-settings-exit,.win-page-in,.ios-layer-reveal,.ios-tab-active,[data-tab-pane][data-tab-enter],[data-tab-pane][data-tab-exit],.a-toast,.ios-overlay.is-open .ios-dialog,.ios-overlay-sheet.is-open .ios-dialog,.ios-overlay.is-closing .ios-dialog { animation:none!important; will-change:auto!important; }
   .ios-button,.ios-icon-button,.ios-surface,.ios-account-card,.ios-setting-group,.ios-rank-row,.ios-poster,.ios-poster-art,.pressable,.ios-mobile-nav .ios-mobile-nav-item { scale:1!important; }
 }
 
@@ -2079,6 +2088,13 @@ html.theme-light .source-switch-badge.tone-rose { background:#ffe4e6; color:#be1
   border:1px solid color-mix(in srgb,var(--p-accent) 34%,transparent);
   font-size:11px; font-weight:var(--hg-fw-700, 700); font-variant-numeric:tabular-nums;
   line-height:1; white-space:nowrap; flex-shrink:0;
+}
+/* Keep glass tint, highlights and borders, but do not sample the moving backdrop. */
+html:not(.theme-md3) :is(.hg-settings-enter,.hg-settings-exit) .ios-settings-page
+  :is(.ios-subpage-header,.ios-inline-search,.ios-settings-cluster-card,.ios-settings-rail,.ios-settings-frame:not([data-clustered])) {
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  box-shadow:none;
 }
 @media (prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active) {
   .category-hero-ambient { display:none; }
