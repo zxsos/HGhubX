@@ -7,6 +7,7 @@ import "./index.css";
 import { installPlaybackPageEvents } from "./shared/diagnostics/playbackDiagnostics";
 import { installGlobalErrorListeners, scheduleBootDiagnostics } from "./shared/diagnostics/runtimeDiagnostics";
 import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";
+import { preloadBootIpcs } from "./shared/api/bootPreload";
 import { initLocale, useLocale } from "./shared/i18n";
 import { initDynamicColor } from "./shared/lib/dynamicColor";
 import { initBoldText } from "./shared/lib/boldText";
@@ -59,5 +60,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <StartupReady />
   </React.StrictMode>,
 );
-// 已签署协议的冷启动：在首帧提交后并行预热业务入口 chunk，不阻塞启动动画首帧上屏。
-if (hasAcceptedAgreement()) void loadAcceptedApp();
+// 已签署协议的冷启动：在首帧提交后并行预热业务入口 chunk 与启动 IPC，不阻塞启动动画首帧上屏。
+if (hasAcceptedAgreement()) {
+  preloadBootIpcs();
+  void loadAcceptedApp();
+}

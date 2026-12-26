@@ -855,11 +855,12 @@ pub fn run() {
                 source::bind(&dir);
                 i18n_packs::bind(&dir);
                 let state: tauri::State<Api> = app.state();
-                state.session.bind_with_migration(
-                    dir,
-                    &source::installed_source_origins(),
-                    net::persisted_line_binding(),
-                );
+                state.session.bind_with_lazy_migration(dir, || {
+                    (
+                        source::installed_source_origins(),
+                        net::persisted_line_binding(),
+                    )
+                });
             }
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 playback_log::bind_export_dir(&cache_dir.join("exports"));

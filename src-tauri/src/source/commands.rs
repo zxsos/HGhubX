@@ -1972,26 +1972,23 @@ pub(crate) fn accepts_persisted_line(
     saved_source_id: Option<&str>,
     boot: bool,
 ) -> bool {
-    let snap = store_arc().snapshot();
-    let Some(active) = snap.sources.iter().find(|s| s.active) else {
+    let Some(active) = store_arc().active_snapshot() else {
         return false;
     };
     let normalize = |raw: &String| crate::net::normalize_base(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_string());
-    let active_origins: Vec<String> = active
-        .origins
-        .iter()
-        .filter(|o| !super::manifest::is_wildcard_origin(o))
-        .map(normalize)
-        .collect();
+    let active_id = &active.package.manifest.id;
+    let active_origins: Vec<String> = active.fixed_origins.iter().map(normalize).collect();
     let inactive_origins: Vec<String> = if boot && saved_source_id.is_none() {
-        snap.sources
-            .iter()
-            .filter(|s| s.id != active.id)
+        store_arc()
+            .snapshot()
+            .sources
+            .into_iter()
+            .filter(|s| s.id != *active_id)
             .flat_map(|s| {
                 s.origins
-                    .iter()
+                    .into_iter()
                     .filter(|o| !super::manifest::is_wildcard_origin(o))
-                    .map(normalize)
+                    .map(|o| normalize(&o))
             })
             .collect()
     } else {
@@ -2001,8 +1998,8 @@ pub(crate) fn accepts_persisted_line(
         base,
         custom,
         saved_source_id,
-        active_source_id: &active.id,
-        active_supports_lines: active.capabilities.lines,
+        active_source_id: active_id,
+        active_supports_lines: active.package.manifest.capabilities.lines,
         active_origins: &active_origins,
         inactive_origins: &inactive_origins,
         trusted_mirror: crate::lines::is_trusted_mirror(base),

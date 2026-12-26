@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { takePreloadedBoot, takePreloadedSourceState } from "../api/bootPreload";
 import {
   api,
   canSilentReloginForSource,
@@ -972,7 +973,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         resolveSourceReadyRef.current = resolve;
       });
     }
-    void api.sourceState()
+    const sourceReq = req === 1 && !bumpEpoch
+      ? (takePreloadedSourceState<SourceStateSnapshot>() ?? api.sourceState())
+      : api.sourceState();
+    void sourceReq
       .then((snap) => {
         if (!mountedRef.current || req !== sourceReqRef.current) return;
         applySourceSnapshot(isSourceStateSnapshot(snap) ? snap : "unsupported", false);
@@ -1235,7 +1239,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const readBoot = () => {
       const current = ++request;
       const generation = accountRef.current.generation();
-      const bootReq = api.boot();
+      const bootReq = current === 1
+        ? (takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
+        : api.boot();
       void bootReq.then(async (r) => {
         while (resolveSourceReadyRef.current) {
           await sourceReadyPromiseRef.current;
