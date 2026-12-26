@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, hasBrowsableSourceOrigin, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { openSiteAccess } from "../../shared/model/quickOverlays";
@@ -60,6 +60,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   openRef.current = open;
   const loadSeqRef = useRef(0);
   const activationRef = useRef(false);
+  const groupBarRef = useRef<HTMLDivElement | null>(null);
+  const groupDefaultAppliedRef = useRef(false);
 
   const load = useCallback(async (showError: boolean) => {
     const seq = ++loadSeqRef.current;
@@ -96,6 +98,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       setFocusedId("");
       setQuery("");
       setGroupFilter("all");
+      groupDefaultAppliedRef.current = false;
       setShowArchived(false);
       setVisibleLimit(SWITCHER_BATCH);
       return;
@@ -155,6 +158,23 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     showDiscovery && groupFilter !== "all" && organization.groups.some((group) => group.id === groupFilter)
       ? groupFilter
       : "all";
+  // 打开时把筛选默认设为当前启用源所属分组（该源未归组或尚未建分组时保持「全部」）；
+  // 每次打开只应用一次，之后用户手动切换不再被覆盖，关闭重开时按当时的启用源重算。
+  useLayoutEffect(() => {
+    if (!open || groupDefaultAppliedRef.current) return;
+    if (!showDiscovery || !organization.groups.length) return;
+    const active = installed.find((src) => src.active);
+    if (!active) return;
+    groupDefaultAppliedRef.current = true;
+    const groupId = organizationEntry(organization, active.id).groupId;
+    setGroupFilter(groupId && organization.groups.some((group) => group.id === groupId) ? groupId : "all");
+  }, [open, showDiscovery, installed, organization]);
+  // 选中的分组胶囊自动滚到可视中间，靠后的分组不必手动滑去找。
+  useLayoutEffect(() => {
+    if (!open || !showDiscovery) return;
+    const pill = groupBarRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    pill?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [open, showDiscovery, activeGroupFilter]);
   const effectiveQuery = showDiscovery ? query : "";
   const groupNames = useMemo(
     () => new Map(organization.groups.map((group) => [group.id, group.name])),
@@ -327,6 +347,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                   />
                   {organization.groups.length > 0 && (
                     <div
+                      ref={groupBarRef}
                       role="group"
                       aria-label={tr("settings.filterByGroup")}
                       className={isMobile ? "flex items-center gap-2 overflow-x-auto pb-0.5" : "flex flex-wrap items-center gap-1.5"}
