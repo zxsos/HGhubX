@@ -18,20 +18,23 @@ export function wasRecentEdgeSwipeBack(windowMs = 180): boolean {
 }
 
 function isBlockedTarget(target: EventTarget | null, root: HTMLElement): boolean {
-  let node = target instanceof HTMLElement ? target : null;
+  let node: Element | null = target instanceof Element ? target : null;
   while (node && node !== root) {
-    if (
-      node.tagName === "INPUT"
-      || node.tagName === "TEXTAREA"
-      || node.tagName === "SELECT"
-      || node.isContentEditable
-      || node.hasAttribute("data-no-edge-back")
-      || node.hasAttribute("data-horizontal-scroll")
-    ) {
+    if (node.hasAttribute("data-no-edge-back") || node.hasAttribute("data-horizontal-scroll")) {
       return true;
     }
-    if (node.scrollWidth > node.clientWidth + 2 && node.scrollLeft > 0) {
-      return true;
+    if (node instanceof HTMLElement) {
+      if (
+        node.tagName === "INPUT"
+        || node.tagName === "TEXTAREA"
+        || node.tagName === "SELECT"
+        || node.isContentEditable
+      ) {
+        return true;
+      }
+      if (node.scrollWidth > node.clientWidth + 2 && node.scrollLeft > 0) {
+        return true;
+      }
     }
     node = node.parentElement;
   }

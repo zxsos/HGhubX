@@ -617,7 +617,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                     : tr("search.crossSourceSummary", crossCount, crossSearch.state.statuses.length)}
                 </div>
                 {crossSearch.state.statuses.length > 0 && (
-                  <div role="group" aria-label={tr("account.filterBySource")} className="mb-3 flex items-center gap-1.5 scroll-x pb-0.5">
+                  <div role="group" aria-label={tr("account.filterBySource")} data-tab-swipe-ignore="" className="mb-3 flex items-center gap-1.5 scroll-x pb-0.5">
                     <Button
                       type="button"
                       aria-pressed={resultSourceFilter === "all"}
