@@ -1,4 +1,4 @@
-import { playbackInfo, type PlaybackInfo } from "./progress";
+import { drainProgress, playbackInfo, type PlaybackInfo } from "./progress";
 import { invoke } from "@tauri-apps/api/core";
 import { useLayoutEffect, useRef, useState } from "react";
 import { LOCAL } from "../../shared/api/api";
@@ -52,7 +52,7 @@ function validAddress(raw: string) {
 }
 
 function release(session: string) {
-  void invoke("library_disconnect", { session }).catch(() => {});
+  void drainProgress(session).then(() => invoke("library_disconnect", { session })).catch(() => {});
 }
 
 export function useLibrary(onClose: () => void) {
@@ -182,7 +182,7 @@ export function useLibrary(onClose: () => void) {
       const request = ++generation.current;
       pending.current = true;
       setBusy(true);
-      const info = await playbackInfo(item.id).catch(() => ({ resume: 0, chapters: [], sync: false }));
+      const info = await playbackInfo(item.id, session.current).catch(() => ({ resume: 0, chapters: [], sync: false }));
       if (request !== generation.current) return;
       pending.current = false;
       setBusy(false);

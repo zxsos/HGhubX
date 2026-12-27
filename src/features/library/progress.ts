@@ -2,18 +2,36 @@ import { invoke } from "@tauri-apps/api/core";
 import { useLayoutEffect, useMemo } from "react";
 import type { Chapter } from "../playback/native/tracks";
 
-type Info = { resume: number; chapters: Chapter[]; sync: boolean };
+type Info = { session?: string; resume: number; chapters: Chapter[]; sync: boolean };
 type Report = { event: "start" | "progress" | "stop" | "ended"; time: number; paused: boolean };
 const writes = new Map<string, Promise<void>>();
 
+const active = new Map<() => void, string>();
+const outstanding = new Map<Promise<void>, string>();
+
+// A parent can disconnect before the player layout cleanup has queued its stop.
+export async function drainProgress(session: string) {
+  for (const [finish, owner] of active) if (owner === session) finish();
+  const tasks = Array.from(outstanding).filter(([, owner]) => owner === session).map(([task]) => task);
+  if (!tasks.length) return;
+  let timeout: number | undefined;
+  try {
+    await Promise.race([
+      Promise.all(tasks),
+      new Promise<void>(resolve => { timeout = window.setTimeout(resolve, 5000); }),
+    ]);
+  } finally { window.clearTimeout(timeout); }
+}
+
 // A quick replay must not overtake the preceding stop for the same file.
-export async function playbackInfo(id: string): Promise<Info> {
+export async function playbackInfo(id: string, session: string): Promise<Info> {
   await writes.get(id);
-  return invoke<Info>("library_playback_info", { id });
+  return { ...await invoke<Info>("library_playback_info", { id }), session };
 }
 
 function reporter(id: string, info: Info) {
   let time = info.resume, duration = 0, running = false, paused = true, sent = 0;
+  let awaitingResume = info.resume > 1;
   let pending: Report | undefined;
   const push = (event: Report["event"]) => {
     if (!info.sync) return;
@@ -26,13 +44,18 @@ function reporter(id: string, info: Info) {
       await invoke("library_report_playback", { id, ...report });
     }).catch(() => {});
     writes.set(id, task);
-    void task.then(() => { if (writes.get(id) === task) writes.delete(id); });
+    if (info.session) outstanding.set(task, info.session);
+    void task.then(() => {
+      outstanding.delete(task);
+      if (writes.get(id) === task) writes.delete(id);
+    });
   };
   return {
     duration(value: number) { if (Number.isFinite(value) && value > 0) duration = value; },
     time(value: number) {
       if (!Number.isFinite(value) || value < 0) return;
-      if (!running && info.resume > 1 && value < 1 && time === info.resume) return;
+      if (awaitingResume && value < 1) return;
+      awaitingResume = false;
       const jumped = Math.abs(time - value) >= 5;
       time = value;
       if (running && (jumped || (!paused && performance.now() - sent > 15000))) push("progress");
@@ -60,7 +83,13 @@ function reporter(id: string, info: Info) {
 
 export function useLibraryProgress(item: { id: string; info: Info }) {
   const current = useMemo(() => reporter(item.id, item.info), [item.id, item.info]);
-  useLayoutEffect(() => () => current.finish(), [current]);
+  useLayoutEffect(() => {
+    if (item.info.session && item.info.sync) active.set(current.finish, item.info.session);
+    return () => {
+      active.delete(current.finish);
+      current.finish();
+    };
+  }, [current, item.info]);
   return current;
 }
 

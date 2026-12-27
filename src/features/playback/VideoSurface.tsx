@@ -1574,11 +1574,26 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
       emitHlsLevels([]);
       destroyPooledHls();
       if (playbackLogEnabled()) trace("source.load", { engine: "native", auto_play: autoPlay, resource: mediaResource(src), host: mediaHost(src) });
-      disconnectNative = connectNativeMedia(video, { ...source, engine: "native" }, {
+      const restore = () => {
+        if (disposed || latestSource.current !== src || videoRef.current !== video || video.seeking || video.currentTime > 1) return;
+        const end = video.duration;
+        const target = Number.isFinite(end) && end > 0 ? Math.min(startPos, end - 0.15) : startPos;
+        if (target > 0) {
+          try { video.currentTime = target; } catch { /* Non-seekable direct stream. */ }
+        }
+      };
+      if (source.route.startsWith("/seg?") && startKind === "history" && startPos > 0) {
+        video.addEventListener("loadedmetadata", restore, { once: true });
+      }
+      const detach = connectNativeMedia(video, { ...source, engine: "native" }, {
         isCurrent: () => !disposed && latestSource.current === src && videoRef.current === video,
         onReady: () => { if (activity.isPlayWanted() && !resume) activity.play("native_autoplay", true); },
         onError: message => { trace("source.transport_error"); onError?.(message); },
       });
+      disconnectNative = () => {
+        video.removeEventListener("loadedmetadata", restore);
+        detach();
+      };
     };
 
     const attachHls = (Hls: HlsCtor) => {
