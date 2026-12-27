@@ -1,3 +1,4 @@
+import { playbackInfo, type PlaybackInfo } from "./progress";
 import { invoke } from "@tauri-apps/api/core";
 import { useLayoutEffect, useRef, useState } from "react";
 import { LOCAL } from "../../shared/api/api";
@@ -57,7 +58,7 @@ function release(session: string) {
 export function useLibrary(onClose: () => void) {
   const [draft, setDraft] = useState(() => blank("emby"));
   const [path, setPath] = useState<Directory[]>([]);
-  const [playing, setPlaying] = useState<LibraryItem | null>(null);
+  const [playing, setPlaying] = useState<(LibraryItem & {info: PlaybackInfo}) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<"library.invalidUrl" | "library.connectFailed" | "library.listFailed" | null>(null);
   const session = useRef("");
@@ -168,14 +169,21 @@ export function useLibrary(onClose: () => void) {
     }
   }
 
-  function open(index: number) {
+  async function open(index: number) {
     const item = current?.items[index];
     if (!current || !item || pending.current) return;
     const stack = [...path.slice(0, -1), { ...current, selected: index }];
     if (item.folder) void read([...stack, directory(item)]);
     else {
       setPath(stack);
-      setPlaying(item);
+      const request = ++generation.current;
+      pending.current = true;
+      setBusy(true);
+      const info = await playbackInfo(item.id).catch(() => ({ resume: 0, chapters: [], sync: false }));
+      if (request !== generation.current) return;
+      pending.current = false;
+      setBusy(false);
+      setPlaying({ ...item, info });
     }
   }
 

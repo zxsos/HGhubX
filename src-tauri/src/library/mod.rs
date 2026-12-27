@@ -1,4 +1,6 @@
 //! 独立媒体库：IPC 仅签发不透明标识，条目与鉴权客户端一起随连接撤销。
+mod progress;
+pub use progress::{library_playback_info, library_report_playback};
 mod catalog;
 mod stream;
 mod transport;

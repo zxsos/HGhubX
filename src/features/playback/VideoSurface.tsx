@@ -571,7 +571,11 @@ function mapHlsLevels(hls: Hls): HlsQualityLevel[] {
   }));
 }
 
+import { readWebTracks, selectWebTrack, type TrackList, type TrackKind } from "./native/tracks";
+
 export type VideoHandle = {
+  tracks?: () => Promise<TrackList>;
+  selectTrack?: (kind: TrackKind, id: number) => Promise<void>;
   el: () => HTMLVideoElement | null;
   play: (source?: string, automatic?: boolean) => void;
   retry: () => void;
@@ -1427,6 +1431,8 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
       const v = videoRef.current;
       if (v) setVideoVolume(v, vol);
     },
+    tracks: () => readWebTracks(videoRef.current),
+    selectTrack: (kind, id) => selectWebTrack(videoRef.current, kind, id),
     isActive: () => activity.isActive(),
     isPlayWanted: () => activity.isPlayWanted(),
   }), [clearPauseStopTimers, syncGapController, syncStreamController]);
