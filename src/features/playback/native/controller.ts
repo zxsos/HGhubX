@@ -38,7 +38,9 @@ export function startNative(
   const visible = () => !document.hidden || isNativePipActive() || !!read().backgroundPlay;
   const applyPlay = () => {
     if (stopped || failed) return;
-    const shouldPlay = wanted && visible();
+    // Both backends prepare paused. Queue the resume seek before the first
+    // play command so a decoder swap never plays audio from the beginning.
+    const shouldPlay = clock.ready && wanted && visible();
     if (sentPlay === shouldPlay) return;
     sentPlay = shouldPlay;
     waitingSince = 0;
@@ -146,9 +148,11 @@ export function startNative(
       const target = seekTarget;
       seekTarget = null;
       void player.send("seek", target);
+      if (first) applyPlay();
       waitingSince = 0;
       return;
     }
+    if (first) applyPlay();
     if (seeking) { seeking = false; event("seeked"); p.onSeeked?.(); p.onSeekWaitResolved?.(); }
     if (next.ended) { end(); return; }
     const advanced = next.time !== clock.time;
@@ -173,7 +177,10 @@ export function startNative(
     const next = await player.send("status");
     if (!next || failed || stopped) return;
     sync(next);
-    if (!failed && !stopped) poll = window.setTimeout(tick, document.hidden || !sentPlay ? 450 : 200);
+    if (!failed && !stopped) {
+      const interval = document.hidden ? 450 : !clock.ready ? 120 : sentPlay || seeking ? 200 : 450;
+      poll = window.setTimeout(tick, interval);
+    }
   };
   window.addEventListener(SLEEP_TIMER_FIRED_EVENT, pause);
   document.addEventListener("visibilitychange", applyPlay);
