@@ -119,12 +119,12 @@ export function useLibrary(onClose: () => void) {
       if (!Array.isArray(page?.items) || typeof page.more !== "boolean" || (page.more && !page.items.length)
         || !page.items.every(item => typeof item?.id === "string" && item.id.length > 0
           && typeof item.title === "string" && typeof item.folder === "boolean")) {
-        setError("library.listFailed");
+        setError(N_("library.listFailed"));
         return;
       }
       setPath([...stack.slice(0, -1), { ...folder, items: folder.items.concat(page.items), more: page.more }]);
     } catch {
-      if (request === generation.current) setError("library.listFailed");
+      if (request === generation.current) setError(N_("library.listFailed"));
     } finally {
       if (request === generation.current) {
         pending.current = false;
@@ -137,7 +137,7 @@ export function useLibrary(onClose: () => void) {
     if (pending.current || session.current) return;
     const url = draft.url.trim();
     if (!validAddress(url)) {
-      setError("library.invalidUrl");
+      setError(N_("library.invalidUrl"));
       return;
     }
     const request = ++generation.current;
@@ -148,7 +148,7 @@ export function useLibrary(onClose: () => void) {
       const config = { ...draft, url, userId: draft.userId.trim(), token: draft.token.trim() };
       const handle = await invoke<string>("library_connect", { config });
       if (typeof handle !== "string" || !handle) {
-        if (request === generation.current) setError("library.connectFailed");
+        if (request === generation.current) setError(N_("library.connectFailed"));
         return;
       }
       if (request !== generation.current) {
@@ -159,7 +159,7 @@ export function useLibrary(onClose: () => void) {
       setDraft(blank(draft.kind));
       void read([directory()]);
     } catch {
-      if (request === generation.current) setError("library.connectFailed");
+      if (request === generation.current) setError(N_("library.connectFailed"));
     } finally {
       if (request === generation.current) {
         pending.current = false;
