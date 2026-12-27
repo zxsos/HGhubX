@@ -277,6 +277,7 @@
 | 2026-12-27 | Android 后台播控 | 系统卡片暂停即消失、点播放未恢复，另有先回桌面再熄屏停播反馈 | 暂停与停止共用释放路径，切换键未走后台显式播放入口，生命周期补偿不覆盖稍后熄屏 | 播控所有权与播放保活分开；暂停停载并有界保留同条目的手动续播入口，熄屏仅在仍有播放意图时有限恢复，停止与定时到期不可重启 | `src/features/playback/mediaSession.ts`、`src-tauri/android/MediaPlaybackService.kt`、`scripts/patch-android-splash.mjs`；真机与常驻回归待核实 |
 | 2026-12-27 | 切换导航栏导致分类浏览与播放复位 | 在分类二级频道/标签翻页浏览数十部视频或播放视频时，点击导航栏「设置」「搜索」「排行榜」等再切回「分类」，页面被重置回分类总览，已浏览内容与在播视频全部丢失 | 全局仅维护单一 `stack: Page[]`，`setTab()` 一律清空 `stack`、`openRootPage()` 直接覆盖整个 `stack`，切换导航目标即卸载原标签页的子页与播放器 | 按导航目标桶（`home`/`search`/`category`/`profile`/`ranks`/`settings`）独立维护并挂活页面栈，跨桶切换仅隐藏原桶并经 `PageCoveredContext` 暂停媒体解码与 `useAutoLoadMore`、保存横纵滚动位，仅再次点击当前已激活桶才回到该桶根页；切源时统一清理全部桶内非设置页 | [`src/shared/model/store.tsx`](../src/shared/model/store.tsx)、[`src/app/App.tsx`](../src/app/App.tsx)、[`src/app/shell/DesktopChrome.tsx`](../src/app/shell/DesktopChrome.tsx)、[`src/shared/ui/hooks/useEdgeSwipeBack.ts`](../src/shared/ui/hooks/useEdgeSwipeBack.ts)、[`src/shared/lib/useAutoLoadMore.ts`](../src/shared/lib/useAutoLoadMore.ts)（常驻回归待核实） |
 | 2026-12-27 | 独立导航栈 | 深层排行榜可能丢失入口，搜索快捷键可能恢复播放器 | 栈裁剪未区分根页归属，快捷键复用普通标签切换 | 保留侧栏根页，显式搜索只清理搜索栈 | `src/shared/model/store.tsx`、`src/app/App.tsx`；常驻回归待核实 |
+| 2026-12-27 | 直放出帧 | 部分设备时间推进且有声但无画面 | 设备的网页解码能力不同，播放事件并不代表已有视频帧 | 结合前台连续走时、视频尺寸和帧计数判断；切换保留暂停意图，避免双音轨 | `src/features/playback/native/engine.ts`；常驻回归待核实 |
 
 新回归的追加方式：
 
