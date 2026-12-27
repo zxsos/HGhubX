@@ -45,10 +45,15 @@ async fn info(server: &Server, file: &Target) -> Checked<Value> {
     }
     let user = server.user.as_deref().ok_or(())?;
     let id = item(file)?;
-    let mut url = server
-        .base
-        .join(&format!("Users/{user}/Items/{id}"))
-        .map_err(|_| ())?;
+    let mut url = match server.kind {
+        Kind::Emby => server.base.join(&format!("Users/{user}/Items/{id}")),
+        Kind::Jellyfin => server.base.join(&format!("Items/{id}")),
+        _ => return Err(()),
+    }
+    .map_err(|_| ())?;
+    if server.kind == Kind::Jellyfin {
+        url.query_pairs_mut().append_pair("userId", user);
+    }
     url.query_pairs_mut()
         .append_pair("Fields", "Chapters")
         .append_pair("EnableUserData", "true");
@@ -68,7 +73,8 @@ async fn info(server: &Server, file: &Target) -> Checked<Value> {
         return Err(());
     }
     let duration = seconds(&data["RunTimeTicks"]);
-    let resume = seconds(&data["UserData"]["PlaybackPositionTicks"])
+    let position = seconds(&data["UserData"]["PlaybackPositionTicks"]);
+    let resume = position
         .filter(|v| duration.is_none_or(|d| *v + 3. < d))
         .unwrap_or_default();
     let mut chapters = Vec::new();
@@ -87,7 +93,7 @@ async fn info(server: &Server, file: &Target) -> Checked<Value> {
             .unwrap_or_default();
         chapters.push(json!({"time":time,"title":title}));
     }
-    Ok(json!({"resume":resume,"chapters":chapters,"sync":true}))
+    Ok(json!({"resume":resume,"chapters":chapters,"sync":position.is_some()}))
 }
 
 #[tauri::command]

@@ -1481,6 +1481,8 @@
     "library.untitled": "Untitled",
     "library.uppercase": "Caps",
     "library.url": "Server URL",
+    "library.usePassword": "Use username and password",
+    "library.useToken": "Use user ID and token",
     "library.userId": "User ID",
     "library.username": "Username",
     "library.webdav": "WebDAV",

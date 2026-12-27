@@ -1481,6 +1481,8 @@
     "library.untitled": "未命名",
     "library.uppercase": "大写",
     "library.url": "服务器地址",
+    "library.usePassword": "使用用户名和密码",
+    "library.useToken": "使用用户 ID 和令牌",
     "library.userId": "用户 ID",
     "library.username": "用户名",
     "library.webdav": "WebDAV",

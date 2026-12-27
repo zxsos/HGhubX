@@ -56,6 +56,7 @@ function release(session: string) {
 }
 
 export function useLibrary(onClose: () => void) {
+  const [tokenLogin, setTokenLogin] = useState(false);
   const [draft, setDraft] = useState(() => blank("emby"));
   const [path, setPath] = useState<Directory[]>([]);
   const [playing, setPlaying] = useState<(LibraryItem & {info: PlaybackInfo}) | null>(null);
@@ -65,7 +66,8 @@ export function useLibrary(onClose: () => void) {
   const generation = useRef(0);
   const pending = useRef(false);
   const current = path[path.length - 1] as Directory | undefined;
-  const fields: LibraryField[] = draft.kind === "webdav" ? ["url", "username", "password"]
+  const canSwitchAuth = draft.kind === "emby" || draft.kind === "jellyfin";
+  const fields: LibraryField[] = draft.kind === "webdav" || (canSwitchAuth && !tokenLogin) ? ["url", "username", "password"]
     : draft.kind === "plex" ? ["url", "token"] : ["url", "userId", "token"];
 
   function invalidate() {
@@ -93,6 +95,7 @@ export function useLibrary(onClose: () => void) {
 
   function reset(kind: Kind) {
     invalidate();
+    setTokenLogin(false);
     setDraft(blank(kind));
     setPath([]);
     setPlaying(null);
@@ -199,6 +202,12 @@ export function useLibrary(onClose: () => void) {
   }
 
   return {
+    canSwitchAuth, tokenLogin, switchAuth: () => {
+      if (!canSwitchAuth || pending.current || session.current) return;
+      setDraft({ ...blank(draft.kind), url: draft.url });
+      setError(null);
+      setTokenLogin(!tokenLogin);
+    },
     draft, fields, change, reset, connect, current, playing, busy, error, open, back,
     loadMore: () => { if (current && !pending.current && (current.more || error)) void read(path); },
   };
