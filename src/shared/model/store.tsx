@@ -64,6 +64,14 @@ export type RailBucket = "ranks" | "settings";
 export type NavBucket = Tab | RailBucket;
 export const NAV_BUCKETS: readonly NavBucket[] = ["home", "search", "category", "profile", "ranks", "settings"];
 
+function limitNavStack(bucket: NavBucket, pages: Page[]): Page[] {
+  if (pages.length <= 8) return pages;
+  // Rail destinations own a real root page; tabs render their roots outside the stack.
+  return bucket === "ranks" || bucket === "settings"
+    ? [pages[0], ...pages.slice(-7)]
+    : pages.slice(-8);
+}
+
 function createEmptyNavStacks(): Record<NavBucket, Page[]> {
   return { home: [], search: [], category: [], profile: [], ranks: [], settings: [] };
 }
@@ -435,7 +443,7 @@ type Store = {
   dynamicColor: boolean; dynamicColorSupported: boolean; setDynamicColor: (on: boolean) => void;
   dynamicColorStyle: DynamicColorStyle; setDynamicColorStyle: (style: DynamicColorStyle) => void;
   dynamicColorSpec: DynamicColorSpec; setDynamicColorSpec: (spec: DynamicColorSpec) => void;
-  tab: Tab; railBucket: RailBucket | null; activeBucket: NavBucket; setTab: (t: Tab) => void;
+  tab: Tab; railBucket: RailBucket | null; activeBucket: NavBucket; setTab: (t: Tab, mode?: "root") => void;
   stack: Page[]; navStacks: Record<NavBucket, Page[]>; push: (p: PageInput) => void; openRootPage: (p: PageInput) => void; pop: () => void;
   activateSourceAndPush: (sourceId: string, page: PageInput) => Promise<void>;
   user: User | null; setUser: (u: User | null, origin?: string) => void;
@@ -1384,7 +1392,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!activeCanTheater) setTheaterState(false);
   }, [activeCanTheater]);
 
-  const setTab = useCallback((t: Tab) => {
+  const setTab = useCallback((t: Tab, mode?: "root") => {
     exitNativeFs();
     setFsState(false);
     setCleanState(false);
@@ -1394,8 +1402,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (currentBucket !== t || t !== "home") setTheaterState(false);
     setNav((prev) => {
       const bucket: NavBucket = prev.railBucket ?? prev.tab;
-      if (bucket === t) {
-        if (!prev.stacks[t].length) return prev;
+      if (bucket === t || mode === "root") {
+        if (bucket === t && !prev.stacks[t].length) return prev;
         return { tab: t, railBucket: null, stacks: { ...prev.stacks, [t]: [] } };
       }
       return { tab: t, railBucket: null, stacks: prev.stacks };
@@ -1425,7 +1433,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const bucket: NavBucket = prev.railBucket ?? prev.tab;
         const cur = prev.stacks[bucket];
         const nextStack = cur[cur.length - 1]?.kind === "feed" ? [...cur.slice(0, -1), page] : [...cur, page];
-        return { ...prev, stacks: { ...prev.stacks, [bucket]: nextStack } };
+        return { ...prev, stacks: { ...prev.stacks, [bucket]: limitNavStack(bucket, nextStack) } };
       });
       return;
     }
@@ -1438,7 +1446,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setNav((prev) => {
       const bucket: NavBucket = prev.railBucket ?? prev.tab;
       const next = [...prev.stacks[bucket], page];
-      const capped = next.length > 8 ? next.slice(next.length - 8) : next;
+      const capped = limitNavStack(bucket, next);
       return { ...prev, stacks: { ...prev.stacks, [bucket]: capped } };
     });
   }, [exitNativeFs]);

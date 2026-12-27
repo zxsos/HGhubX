@@ -1639,7 +1639,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
       if (loginOpen) { if (e.key === "Escape") setLoginOpen(false); return; }
       if (e.key === "Escape") { if (runBack()) return; if (sourceOverlayOpen) { closeQuickOverlay(); return; } if (fs) { setFs(false); return; } if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; } if (stack.length) pop(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
+      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search", "root"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
         const next = availableTabs[Number(e.key) - 1];
         if (next) setTab(next);
@@ -1874,7 +1874,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
       }
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
       if (sourceOverlayOpen || t?.closest?.('[role="dialog"], [role="menu"]')) return;
-      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
+      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search", "root"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
         if (stack.length > 0 && topStackKind === "feed") return;
         const targets: (() => void)[] = [];
