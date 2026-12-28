@@ -30,11 +30,11 @@ use discovery::{
     PlatformLanInterfaceInput, DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC, PREFERRED_TCP_PORT,
 };
 use http::{
-    handle_tcp_connection, post_encrypted_rpc, post_lan_http_bytes, IpRateLimiter, V2ByeRequest,
-    V2CatalogResponse, V2ConnectPollBody, V2ConnectRequestBody, V2LibrarySyncResponse,
-    V2SourceCookiesPushRequest, V2SourceCookiesPushResponse, V2SourcePkgRequest,
-    V2SourcePkgResponse, V2SourcePushRequest, V2SourcePushResponse, WirePeerIdentity,
-    PENDING_REQUEST_TTL,
+    handle_tcp_connection, post_encrypted_rpc, post_lan_http_bytes, IpRateLimiter,
+    V2ByeRequest, V2CatalogResponse, V2ConnectPollBody, V2ConnectRequestBody,
+    V2LibrarySyncResponse, V2SourceCookiesPushRequest, V2SourceCookiesPushResponse,
+    V2SourcePkgRequest, V2SourcePkgResponse, V2SourcePushRequest, V2SourcePushResponse,
+    WirePeerIdentity, PENDING_REQUEST_TTL,
 };
 use legacy::{LanPushSession, LanPushStatus, TvSyncEnvelope};
 use once_cell::sync::Lazy;
@@ -268,8 +268,9 @@ pub(crate) struct LanRuntime {
     conn_semaphore: Arc<Semaphore>,
 }
 
-static RUNTIME: Lazy<Arc<LanRuntime>> =
-    Lazy::new(|| Arc::new(LanRuntime::new(store_arc(), peer_store_arc(), true)));
+static RUNTIME: Lazy<Arc<LanRuntime>> = Lazy::new(|| {
+    Arc::new(LanRuntime::new(store_arc(), peer_store_arc(), true))
+});
 
 pub(crate) fn global_runtime() -> Arc<LanRuntime> {
     Arc::clone(&RUNTIME)
@@ -400,11 +401,7 @@ impl LanRuntime {
     }
 
     pub(crate) fn self_wire_identity(&self) -> WirePeerIdentity {
-        let cfg = self
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         WirePeerIdentity {
             device_id: self.peer_store.device_id(),
             name: self.peer_store.effective_device_name(&cfg.edition),
@@ -487,16 +484,10 @@ impl LanRuntime {
     }
 
     pub(crate) fn try_set_pending_incoming(&self, pending: PendingIncomingRequest) -> bool {
-        let mut g = self
-            .pending_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = g.as_ref() {
             if existing.expires_at > Instant::now()
-                && matches!(
-                    *existing.outcome_rx.borrow(),
-                    PendingIncomingOutcome::Pending
-                )
+                && matches!(*existing.outcome_rx.borrow(), PendingIncomingOutcome::Pending)
             {
                 return false;
             }
@@ -511,10 +502,7 @@ impl LanRuntime {
         from_device_id: &str,
         nonce_a: &str,
     ) -> Option<watch::Receiver<PendingIncomingOutcome>> {
-        let g = self
-            .pending_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let g = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         let p = g.as_ref()?;
         if constant_time_str_eq(&p.req_id, req_id)
             && constant_time_str_eq(&p.from_device_id, from_device_id)
@@ -527,34 +515,20 @@ impl LanRuntime {
     }
 
     pub(crate) fn is_pending_expired(&self, req_id: &str) -> bool {
-        let g = self
-            .pending_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let g = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         g.as_ref()
             .is_none_or(|p| p.req_id != req_id || p.expires_at <= Instant::now())
     }
 
     pub(crate) fn clear_pending_if(&self, req_id: &str) {
-        let mut g = self
-            .pending_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         if g.as_ref().is_some_and(|p| p.req_id == req_id) {
             *g = None;
         }
     }
 
-    pub(crate) fn cancel_pending_incoming(
-        &self,
-        req_id: &str,
-        from_device_id: &str,
-        nonce_a: &str,
-    ) {
-        let mut g = self
-            .pending_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn cancel_pending_incoming(&self, req_id: &str, from_device_id: &str, nonce_a: &str) {
+        let mut g = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = g.as_ref() {
             if constant_time_str_eq(&p.req_id, req_id)
                 && constant_time_str_eq(&p.from_device_id, from_device_id)
@@ -580,10 +554,7 @@ impl LanRuntime {
 
     pub(crate) fn set_local_sync_snapshot(&self, snapshot: LanSyncPayload) {
         let clean = sanitize_lan_sync_payload(snapshot, &self.source_store);
-        let mut g = self
-            .local_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g = self.local_snapshot.lock().unwrap_or_else(|e| e.into_inner());
         *g = clean;
     }
 
@@ -595,10 +566,7 @@ impl LanRuntime {
     }
 
     pub(crate) fn set_legacy_tv_snapshot(&self, snap: TvSyncData) {
-        let mut g = self
-            .legacy_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g = self.legacy_snapshot.lock().unwrap_or_else(|e| e.into_inner());
         *g = snap;
     }
 
@@ -611,19 +579,12 @@ impl LanRuntime {
     }
 
     pub(crate) fn set_legacy_last_sync(&self, envelope: TvSyncEnvelope) {
-        let mut g = self
-            .legacy_last_sync
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut g = self.legacy_last_sync.lock().unwrap_or_else(|e| e.into_inner());
         *g = Some(envelope);
     }
 
     pub(crate) fn legacy_push_status(&self) -> LanPushStatus {
-        let cfg = self
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let active = cfg.tcp_port > 0;
         let pairing_win = {
             let mut p = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
@@ -761,9 +722,7 @@ impl LanRuntime {
         let now = Instant::now();
         let mut g = self.seen_peers.lock().unwrap_or_else(|e| e.into_inner());
         let before = g.len();
-        g.retain(|_, p| {
-            now.duration_since(p.last_seen_instant) <= Duration::from_secs(PEER_ONLINE_TTL_SECS)
-        });
+        g.retain(|_, p| now.duration_since(p.last_seen_instant) <= Duration::from_secs(PEER_ONLINE_TTL_SECS));
         g.len() != before
     }
 
@@ -777,9 +736,7 @@ impl LanRuntime {
 
         let seen: Vec<SeenPeer> = {
             let mut g = self.seen_peers.lock().unwrap_or_else(|e| e.into_inner());
-            g.retain(|_, p| {
-                now.duration_since(p.last_seen_instant) <= Duration::from_secs(PEER_ONLINE_TTL_SECS)
-            });
+            g.retain(|_, p| now.duration_since(p.last_seen_instant) <= Duration::from_secs(PEER_ONLINE_TTL_SECS));
             g.values().cloned().collect()
         };
 
@@ -807,31 +764,25 @@ impl LanRuntime {
         }
 
         for p in paired_list {
-            out.entry(p.peer_device_id.clone())
-                .or_insert_with(|| LanDiscoveredPeer {
-                    device_id: p.peer_device_id.clone(),
-                    name: p.name.clone(),
-                    kind: p.peer_kind.clone(),
-                    edition: p.peer_edition.clone(),
-                    app_version: String::new(),
-                    ip: p.last_ip.clone(),
-                    port: p.last_port,
-                    protocol_version: p.protocol_version,
-                    paired: true,
-                    pair_id: Some(p.pair_id.clone()),
-                    last_seen_at: p.last_synced_at,
-                    online: false,
-                    caps: if p.protocol_version >= 2 {
-                        vec![
-                            "sources".into(),
-                            "library".into(),
-                            "prefs".into(),
-                            "handoff".into(),
-                        ]
-                    } else {
-                        vec!["sources".into(), "library".into(), "prefs".into()]
-                    },
-                });
+            out.entry(p.peer_device_id.clone()).or_insert_with(|| LanDiscoveredPeer {
+                device_id: p.peer_device_id.clone(),
+                name: p.name.clone(),
+                kind: p.peer_kind.clone(),
+                edition: p.peer_edition.clone(),
+                app_version: String::new(),
+                ip: p.last_ip.clone(),
+                port: p.last_port,
+                protocol_version: p.protocol_version,
+                paired: true,
+                pair_id: Some(p.pair_id.clone()),
+                last_seen_at: p.last_synced_at,
+                online: false,
+                caps: if p.protocol_version >= 2 {
+                    vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
+                } else {
+                    vec!["sources".into(), "library".into(), "prefs".into()]
+                },
+            });
         }
 
         let mut list: Vec<LanDiscoveredPeer> = out.into_values().collect();
@@ -1128,12 +1079,7 @@ impl LanRuntime {
         initial_err
     }
 
-    async fn handle_udp_packet(
-        &self,
-        sock_loop: &TokioUdpSocket,
-        data: &[u8],
-        src_addr: SocketAddr,
-    ) {
+    async fn handle_udp_packet(&self, sock_loop: &TokioUdpSocket, data: &[u8], src_addr: SocketAddr) {
         if !is_allowed_lan_peer_ip(src_addr.ip()) {
             return;
         }
@@ -1179,12 +1125,7 @@ impl LanRuntime {
                         last_seen_at: now_secs(),
                         last_seen_instant: Instant::now(),
                         caps: if beacon.caps.is_empty() {
-                            vec![
-                                "sources".into(),
-                                "library".into(),
-                                "prefs".into(),
-                                "handoff".into(),
-                            ]
+                            vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
                         } else {
                             beacon.caps
                         },
@@ -1286,12 +1227,7 @@ impl LanRuntime {
                     last_seen_at: now_secs(),
                     last_seen_instant: Instant::now(),
                     caps: if proto_ver >= 2 {
-                        vec![
-                            "sources".into(),
-                            "library".into(),
-                            "prefs".into(),
-                            "handoff".into(),
-                        ]
+                        vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
                     } else {
                         vec!["sources".into(), "library".into(), "prefs".into()]
                     },
@@ -1356,10 +1292,7 @@ impl LanRuntime {
             );
         }
         let cancels: Vec<oneshot::Sender<()>> = {
-            let mut g = self
-                .outgoing_cancels
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut g = self.outgoing_cancels.lock().unwrap_or_else(|e| e.into_inner());
             g.drain().map(|(_, tx)| tx).collect()
         };
         for tx in cancels {
@@ -1409,8 +1342,7 @@ impl LanRuntime {
                 .await;
         }
 
-        let effective_bg =
-            allow_background.unwrap_or_else(|| self.peer_store.allow_background_sync());
+        let effective_bg = allow_background.unwrap_or_else(|| self.peer_store.allow_background_sync());
         let ips = if loopback_test_mode {
             vec!["127.0.0.1".into()]
         } else {
@@ -1675,12 +1607,7 @@ impl LanRuntime {
                 last_seen_at: now_secs(),
                 last_seen_instant: Instant::now(),
                 caps: if beacon.caps.is_empty() {
-                    vec![
-                        "sources".into(),
-                        "library".into(),
-                        "prefs".into(),
-                        "handoff".into(),
-                    ]
+                    vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
                 } else {
                     beacon.caps
                 },
@@ -1819,8 +1746,8 @@ impl LanRuntime {
             pairing_proof: req_pairing_proof,
             pairing_mode: req_pairing_mode,
         };
-        let payload =
-            serde_json::to_vec(&body).map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))?;
+        let payload = serde_json::to_vec(&body)
+            .map_err(|_| crate::i18n_err::key("error.lanEncodeFailed"))?;
         let (status, resp_bytes) = post_lan_http_bytes(
             ipv4,
             port,
@@ -1855,7 +1782,10 @@ impl LanRuntime {
             return Err(msg);
         }
 
-        let resp_status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
+        let resp_status = parsed
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let ecdh_pub_b = parsed
             .get("ecdhPubB")
             .and_then(Value::as_str)
@@ -1888,7 +1818,10 @@ impl LanRuntime {
                 .map(str::to_string);
 
             if let Some(ref p) = paired_rec {
-                let proof_b = parsed.get("proofB").and_then(Value::as_str).unwrap_or("");
+                let proof_b = parsed
+                    .get("proofB")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let expected_b = compute_pair_proof_b(
                     &p.pair_key,
                     &req_id,
@@ -1974,12 +1907,7 @@ impl LanRuntime {
                 last_seen_at: now_secs(),
                 online: true,
                 caps: if peer_ident.caps.is_empty() {
-                    vec![
-                        "sources".into(),
-                        "library".into(),
-                        "prefs".into(),
-                        "handoff".into(),
-                    ]
+                    vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
                 } else {
                     peer_ident.caps
                 },
@@ -2035,10 +1963,7 @@ impl LanRuntime {
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
         {
-            let mut g = self
-                .outgoing_cancels
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut g = self.outgoing_cancels.lock().unwrap_or_else(|e| e.into_inner());
             g.insert(req_id.clone(), cancel_tx);
         }
 
@@ -2112,11 +2037,7 @@ impl LanRuntime {
                 });
             }
             let pv: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            match pv
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("timeout")
-            {
+            match pv.get("status").and_then(Value::as_str).unwrap_or("timeout") {
                 "pending" => continue,
                 "rejected" => {
                     break Ok(LanConnectResult {
@@ -2143,9 +2064,7 @@ impl LanRuntime {
                         .filter(|s| !s.is_empty())
                     {
                         Some(s) => s.to_string(),
-                        None => {
-                            break Err(crate::i18n_err::key("error.lanHandshakeResponseInvalid"))
-                        }
+                        None => break Err(crate::i18n_err::key("error.lanHandshakeResponseInvalid")),
                     };
                     let resp_pair_id = pv
                         .get("pairId")
@@ -2206,12 +2125,7 @@ impl LanRuntime {
                         last_seen_at: now_secs(),
                         online: true,
                         caps: if peer_ident.caps.is_empty() {
-                            vec![
-                                "sources".into(),
-                                "library".into(),
-                                "prefs".into(),
-                                "handoff".into(),
-                            ]
+                            vec!["sources".into(), "library".into(), "prefs".into(), "handoff".into()]
                         } else {
                             peer_ident.caps.clone()
                         },
@@ -2255,10 +2169,7 @@ impl LanRuntime {
         };
 
         {
-            let mut g = self
-                .outgoing_cancels
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut g = self.outgoing_cancels.lock().unwrap_or_else(|e| e.into_inner());
             g.remove(&req_id);
         }
         result
@@ -2297,10 +2208,7 @@ impl LanRuntime {
             sas_copy,
             outcome_tx,
         ) = {
-            let mut guard = self
-                .pending_incoming
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
             let Some(pending) = guard.as_ref() else {
                 return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
             };
@@ -2312,10 +2220,7 @@ impl LanRuntime {
                 *guard = None;
                 return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
             }
-            if !matches!(
-                *pending.outcome_rx.borrow(),
-                PendingIncomingOutcome::Pending
-            ) {
+            if !matches!(*pending.outcome_rx.borrow(), PendingIncomingOutcome::Pending) {
                 return Err(crate::i18n_err::key("error.lanPendingRequestExpired"));
             }
             if !accept {
@@ -2402,17 +2307,11 @@ impl LanRuntime {
         });
 
         let committed = {
-            let guard = self
-                .pending_incoming
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let guard = self.pending_incoming.lock().unwrap_or_else(|e| e.into_inner());
             let still_valid = guard.as_ref().is_some_and(|pending| {
                 constant_time_str_eq(&pending.req_id, &pending_req_id)
                     && pending.expires_at > Instant::now()
-                    && matches!(
-                        *pending.outcome_rx.borrow(),
-                        PendingIncomingOutcome::Pending
-                    )
+                    && matches!(*pending.outcome_rx.borrow(), PendingIncomingOutcome::Pending)
             });
             if still_valid {
                 let _ = outcome_tx.send(PendingIncomingOutcome::Accepted {
@@ -2535,13 +2434,8 @@ impl LanRuntime {
                 activate_if_none: activate_first_if_none && imported.is_empty(),
                 cookies,
             };
-            match post_encrypted_rpc::<_, V2SourcePushResponse>(
-                &session,
-                "/v2/source/push",
-                &req,
-                25,
-            )
-            .await
+            match post_encrypted_rpc::<_, V2SourcePushResponse>(&session, "/v2/source/push", &req, 25)
+                .await
             {
                 Ok(resp) => match resp.status.as_str() {
                     "imported" => {
@@ -2557,10 +2451,7 @@ impl LanRuntime {
                             .unwrap_or_else(|| crate::i18n_err::key("error.lanPeerImportFailed")),
                     }),
                 },
-                Err(err) => failed.push(LanSourceTransferFailure {
-                    id: sid,
-                    error: err,
-                }),
+                Err(err) => failed.push(LanSourceTransferFailure { id: sid, error: err }),
             }
         }
 
@@ -2649,10 +2540,7 @@ impl LanRuntime {
             {
                 Ok(r) => r,
                 Err(err) => {
-                    failed.push(LanSourceTransferFailure {
-                        id: sid,
-                        error: err,
-                    });
+                    failed.push(LanSourceTransferFailure { id: sid, error: err });
                     continue;
                 }
             };
@@ -2683,10 +2571,7 @@ impl LanRuntime {
             {
                 Ok(LocalImportOutcome::Imported(summary)) => imported.push(*summary),
                 Ok(LocalImportOutcome::Skipped(skip_id)) => skipped.push(skip_id),
-                Err(err) => failed.push(LanSourceTransferFailure {
-                    id: sid,
-                    error: err,
-                }),
+                Err(err) => failed.push(LanSourceTransferFailure { id: sid, error: err }),
             }
         }
 
@@ -2716,9 +2601,9 @@ impl LanRuntime {
         clean_remote.restrict_source_org(requested, full);
 
         if let Some(ref pid) = session.pair_id {
-            let _ =
-                self.peer_store
-                    .touch_sync(pid, &session.peer_ip.to_string(), session.peer_port);
+            let _ = self
+                .peer_store
+                .touch_sync(pid, &session.peer_ip.to_string(), session.peer_port);
         }
 
         Ok(LanSyncStateResult {
@@ -2738,11 +2623,7 @@ impl LanRuntime {
         let clean_payload = validate_handoff_payload(&payload)?;
 
         // Path A: Existing active encrypted session.
-        if let Some(sid) = session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let session = self
                 .get_session(sid)
                 .ok_or_else(|| crate::i18n_err::key("error.lanSessionExpired"))?;
@@ -2850,9 +2731,7 @@ fn default_device_kind() -> &'static str {
 /* ───────────────────── All 17 New v2 Tauri Commands (Contract Locked) ───────────────────── */
 
 #[tauri::command]
-pub fn lan_set_platform_interfaces(
-    interfaces: Vec<PlatformLanInterfaceInput>,
-) -> Result<(), String> {
+pub fn lan_set_platform_interfaces(interfaces: Vec<PlatformLanInterfaceInput>) -> Result<(), String> {
     set_platform_lan_interfaces(interfaces);
     Ok(())
 }
@@ -2882,7 +2761,10 @@ pub async fn lan_session_start(
 }
 
 #[tauri::command]
-pub async fn lan_session_stop(app: AppHandle, keep_background: Option<bool>) -> Result<(), String> {
+pub async fn lan_session_stop(
+    app: AppHandle,
+    keep_background: Option<bool>,
+) -> Result<(), String> {
     let rt = global_runtime();
     rt.set_sink(LanEventSink::Tauri(app));
     rt.session_stop_internal(keep_background).await
@@ -3005,8 +2887,7 @@ pub async fn lan_push_source_cookies(
 ) -> Result<LanCookiePushReport, String> {
     let rt = global_runtime();
     rt.set_sink(LanEventSink::Tauri(app));
-    rt.push_source_cookies_internal(&session_id, &source_id)
-        .await
+    rt.push_source_cookies_internal(&session_id, &source_id).await
 }
 
 #[tauri::command]
@@ -3018,12 +2899,8 @@ pub async fn lan_pull_sources(
 ) -> Result<LanSourceTransferReport, String> {
     let rt = global_runtime();
     rt.set_sink(LanEventSink::Tauri(app));
-    rt.pull_sources_internal(
-        &session_id,
-        source_ids,
-        overwrite_conflicts.unwrap_or(false),
-    )
-    .await
+    rt.pull_sources_internal(&session_id, source_ids, overwrite_conflicts.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -3090,8 +2967,8 @@ mod tests {
     };
     use crate::source::verify::verify_package;
     use sync::{
-        LanContentPrefsPayload, LanPlaybackPrefsPayload, LanSourceLibraryBucket, LanSourceOrgEntry,
-        TvSyncHistoryItem,
+        LanContentPrefsPayload, LanPlaybackPrefsPayload, LanSourceLibraryBucket,
+        LanSourceOrgEntry, TvSyncHistoryItem,
     };
 
     fn test_source_pkg(id: &str, name: &str, version: &str, extra_js: &str) -> SourcePackage {
@@ -3161,45 +3038,15 @@ mod tests {
         let peer_b = Arc::new(PeerStore::new());
 
         // Install distinct sources on A and B to test catalog diff + push + pull + KV isolation.
-        install_pkg(
-            &src_a,
-            test_source_pkg("com.test.only-a", "源A", "1.0.0", ""),
-            true,
-        );
-        install_pkg(
-            &src_a,
-            test_source_pkg("com.test.shared", "共享源", "2.0.0", "// v2"),
-            false,
-        );
-        src_a
-            .kv_set(
-                "com.test.only-a",
-                "secret_kv",
-                Some("DO_NOT_TRANSFER".into()),
-            )
-            .unwrap();
+        install_pkg(&src_a, test_source_pkg("com.test.only-a", "源A", "1.0.0", ""), true);
+        install_pkg(&src_a, test_source_pkg("com.test.shared", "共享源", "2.0.0", "// v2"), false);
+        src_a.kv_set("com.test.only-a", "secret_kv", Some("DO_NOT_TRANSFER".into())).unwrap();
 
-        install_pkg(
-            &src_b,
-            test_source_pkg("com.test.only-b", "源B", "1.0.0", ""),
-            true,
-        );
-        install_pkg(
-            &src_b,
-            test_source_pkg("com.test.shared", "共享源", "1.0.0", "// v1"),
-            false,
-        );
+        install_pkg(&src_b, test_source_pkg("com.test.only-b", "源B", "1.0.0", ""), true);
+        install_pkg(&src_b, test_source_pkg("com.test.shared", "共享源", "1.0.0", "// v1"), false);
 
-        let rt_a = Arc::new(LanRuntime::new(
-            Arc::clone(&src_a),
-            Arc::clone(&peer_a),
-            false,
-        ));
-        let rt_b = Arc::new(LanRuntime::new(
-            Arc::clone(&src_b),
-            Arc::clone(&peer_b),
-            false,
-        ));
+        let rt_a = Arc::new(LanRuntime::new(Arc::clone(&src_a), Arc::clone(&peer_a), false));
+        let rt_b = Arc::new(LanRuntime::new(Arc::clone(&src_b), Arc::clone(&peer_b), false));
 
         let events_a = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let events_b = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -3257,8 +3104,7 @@ mod tests {
             for _ in 0..50 {
                 {
                     let evs = events_b.lock().unwrap();
-                    if let Some((_, val)) = evs.iter().find(|(n, _)| n == "hg:lan-incoming-request")
-                    {
+                    if let Some((_, val)) = evs.iter().find(|(n, _)| n == "hg:lan-incoming-request") {
                         found = Some((
                             val["reqId"].as_str().unwrap().to_string(),
                             val["sas"].as_str().unwrap().to_string(),
@@ -3286,15 +3132,10 @@ mod tests {
             }
             found.expect("A must emit hg:lan-outgoing-sas")
         };
-        assert_eq!(
-            sas_a, sas_b,
-            "Initiator and responder SAS must match exactly"
-        );
+        assert_eq!(sas_a, sas_b, "Initiator and responder SAS must match exactly");
 
         // B accepts and remembers.
-        rt_b.respond_request_internal(&req_id, true, true)
-            .await
-            .unwrap();
+        rt_b.respond_request_internal(&req_id, true, true).await.unwrap();
         let conn_res = connect_task.await.unwrap().unwrap();
         assert_eq!(conn_res.status, "connected");
         let session_id = conn_res.session_id.clone().unwrap();
@@ -3310,23 +3151,11 @@ mod tests {
         // 2. Encrypted catalog diff.
         let catalog = rt_a.fetch_peer_catalog_internal(&session_id).await.unwrap();
         assert_eq!(catalog.peer_name, "电视B");
-        let a_only = catalog
-            .local_sources
-            .iter()
-            .find(|s| s.id == "com.test.only-a")
-            .unwrap();
+        let a_only = catalog.local_sources.iter().find(|s| s.id == "com.test.only-a").unwrap();
         assert_eq!(a_only.status_with_peer, "new");
-        let a_shared = catalog
-            .local_sources
-            .iter()
-            .find(|s| s.id == "com.test.shared")
-            .unwrap();
+        let a_shared = catalog.local_sources.iter().find(|s| s.id == "com.test.shared").unwrap();
         assert_eq!(a_shared.status_with_peer, "upgrade");
-        let b_only = catalog
-            .peer_sources
-            .iter()
-            .find(|s| s.id == "com.test.only-b")
-            .unwrap();
+        let b_only = catalog.peer_sources.iter().find(|s| s.id == "com.test.only-b").unwrap();
         assert_eq!(b_only.status_with_peer, "new");
 
         // 3. Encrypted push source A -> B (verifies QuickJS init + KV isolation + event emitted).
@@ -3343,35 +3172,16 @@ mod tests {
         assert!(push_rep.ok);
         assert_eq!(push_rep.imported.len(), 2);
         assert!(src_b.get_package("com.test.only-a").is_some());
-        assert_eq!(
-            src_b
-                .get_package("com.test.shared")
-                .unwrap()
-                .manifest
-                .version,
-            "2.0.0"
-        );
-        assert_eq!(
-            src_b.kv_get("com.test.only-a", "secret_kv"),
-            None,
-            "KV state.json must never transfer"
-        );
-        assert!(events_b
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(n, _)| n == "hg:lan-sources-received"));
+        assert_eq!(src_b.get_package("com.test.shared").unwrap().manifest.version, "2.0.0");
+        assert_eq!(src_b.kv_get("com.test.only-a", "secret_kv"), None, "KV state.json must never transfer");
+        assert!(events_b.lock().unwrap().iter().any(|(n, _)| n == "hg:lan-sources-received"));
 
         // Reject remote URL injection via local-only importer.
-        assert!(import_source_package_local(
-            Arc::clone(&src_b),
-            "https://evil.example.com/pkg.json",
-            true,
-            false,
-            false
-        )
-        .await
-        .is_err());
+        assert!(
+            import_source_package_local(Arc::clone(&src_b), "https://evil.example.com/pkg.json", true, false, false)
+                .await
+                .is_err()
+        );
 
         // 4. Encrypted pull source B -> A.
         let pull_rep = rt_a
@@ -3420,18 +3230,9 @@ mod tests {
             },
         );
         let mut a_lines = HashMap::new();
-        a_lines.insert(
-            "com.test.only-a".into(),
-            "https://allowed.example.com".into(),
-        );
-        a_lines.insert(
-            "com.test.only-a".into(),
-            "https://allowed.example.com".into(),
-        );
-        a_lines.insert(
-            "com.test.only-b".into(),
-            "https://untrusted.evil.example".into(),
-        );
+        a_lines.insert("com.test.only-a".into(), "https://allowed.example.com".into());
+        a_lines.insert("com.test.only-a".into(), "https://allowed.example.com".into());
+        a_lines.insert("com.test.only-b".into(), "https://untrusted.evil.example".into());
         let mut a_org = HashMap::new();
         a_org.insert(
             "com.test.only-a".into(),
@@ -3524,20 +3325,9 @@ mod tests {
         rt_b.session_stop_internal(Some(true)).await.unwrap();
         assert!(!rt_b.is_discoverable());
         let unpaired_err = rt_a
-            .connect_internal(
-                "127.0.0.1".into(),
-                info_b.port,
-                None,
-                None,
-                None,
-                None,
-                false,
-            )
+            .connect_internal("127.0.0.1".into(), info_b.port, None, None, None, None, false)
             .await;
-        assert!(
-            unpaired_err.is_err(),
-            "Background mode must reject unpaired requests"
-        );
+        assert!(unpaired_err.is_err(), "Background mode must reject unpaired requests");
 
         let bg_ho = rt_a
             .send_handoff_internal(

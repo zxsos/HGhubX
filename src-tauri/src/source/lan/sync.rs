@@ -588,8 +588,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    if apply_global_side_effects && store.snapshot().active_source_id.as_deref() == Some(source_id)
-    {
+    if apply_global_side_effects && store.snapshot().active_source_id.as_deref() == Some(source_id) {
         let current = crate::net::base();
         if !current.is_empty() {
             if let Ok(parsed) = crate::network_policy::parse_target(&current) {
@@ -636,11 +635,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
 
 /// Validates a line URL against `network_policy::parse_target` AND the target source's
 /// `manifest.network.origins` whitelist (never allowing arbitrary unapproved hosts).
-pub(crate) fn is_valid_line_for_source(
-    store: &SourceStore,
-    source_id: &str,
-    raw_url: &str,
-) -> bool {
+pub(crate) fn is_valid_line_for_source(store: &SourceStore, source_id: &str, raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return false;
@@ -735,8 +730,7 @@ pub(crate) fn sanitize_lan_sync_payload(
             for (sid, url) in lines.into_iter().take(MAX_LIBRARY_SOURCES) {
                 let sid_clean = sid.trim().to_string();
                 let url_clean = url.trim().to_string();
-                if is_safe_id(&sid_clean) && is_valid_line_for_source(store, &sid_clean, &url_clean)
-                {
+                if is_safe_id(&sid_clean) && is_valid_line_for_source(store, &sid_clean, &url_clean) {
                     valid.insert(sid_clean, url_clean);
                 }
             }
@@ -757,9 +751,7 @@ pub(crate) fn sanitize_lan_sync_payload(
     }
 }
 
-pub(crate) fn validate_handoff_payload(
-    payload: &LanHandoffPayload,
-) -> Result<LanHandoffPayload, String> {
+pub(crate) fn validate_handoff_payload(payload: &LanHandoffPayload) -> Result<LanHandoffPayload, String> {
     let source_id = payload.source_id.trim().to_string();
     if source_id.is_empty() || !is_safe_id(&source_id) {
         return Err(crate::i18n_err::key("error.lanHandoffInvalidPayload"));
@@ -824,10 +816,7 @@ pub(crate) async fn import_source_package_local(
         return Err(crate::i18n_err::key("error.lanBodyTooLarge"));
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("hghubx://")
-    {
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("hghubx://") {
         return Err(crate::i18n_err::key("error.lanRemoteUrlRejected"));
     }
 
@@ -858,10 +847,7 @@ pub(crate) async fn import_source_package_local(
     if apply_runtime_side_effects {
         crate::source::browser_fetch::clear_for_source(None, &summary.id);
     }
-    if apply_runtime_side_effects
-        && (prev_active.is_none() && summary.active
-            || prev_active.as_deref() == Some(summary.id.as_str()))
-    {
+    if apply_runtime_side_effects && (prev_active.is_none() && summary.active || prev_active.as_deref() == Some(summary.id.as_str())) {
         crate::source::runtime::cancel_active_source_calls();
         crate::media::clear_caches();
         let origin = store
