@@ -19,9 +19,7 @@ use super::sync::{
     LanSessionConnectedEvent, LanSourcesReceivedEvent, LanSyncPayload, LanSyncReceivedEvent,
     LocalImportOutcome, SourceCookiesUpdatedEvent, WireCatalogEntry,
 };
-use super::{
-    ActiveLanSession, LanRuntime, PendingIncomingOutcome, PendingIncomingRequest,
-};
+use super::{ActiveLanSession, LanRuntime, PendingIncomingOutcome, PendingIncomingRequest};
 use crate::source::clearance::LanSourceCookiesBundle;
 use crate::source::manifest::{is_safe_id, MAX_PACKAGE_JSON_BYTES};
 use crate::source::peer_store::{clean_device_name, now_secs, PairedPeer};
@@ -62,7 +60,10 @@ impl IpRateLimiter {
     pub(crate) fn is_limited(&mut self, ip: Ipv4Addr) -> bool {
         let now = Instant::now();
         if let Some(q) = self.hits.get_mut(&ip) {
-            while q.front().is_some_and(|t| now.duration_since(*t) >= RATE_LIMIT_WINDOW) {
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= RATE_LIMIT_WINDOW)
+            {
                 q.pop_front();
             }
             q.len() >= MAX_RATE_PER_IP_PER_MIN
@@ -86,7 +87,10 @@ impl IpRateLimiter {
             }
         }
         let q = self.hits.entry(ip).or_default();
-        while q.front().is_some_and(|t| now.duration_since(*t) >= RATE_LIMIT_WINDOW) {
+        while q
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= RATE_LIMIT_WINDOW)
+        {
             q.pop_front();
         }
         if q.len() >= MAX_RATE_PER_IP_PER_MIN {
@@ -263,7 +267,13 @@ pub(crate) async fn write_response(
 
 pub(crate) async fn write_json(stream: &mut TcpStream, status: &str, val: &Value) {
     let body = val.to_string();
-    write_response(stream, status, "application/json; charset=utf-8", body.as_bytes()).await;
+    write_response(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        body.as_bytes(),
+    )
+    .await;
 }
 
 pub(crate) fn query_param(target: &str, name: &str) -> Option<String> {
@@ -450,8 +460,16 @@ pub(crate) async fn post_lan_http_text(
     extra_headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<(u16, String), String> {
-    let (status, bytes) =
-        post_lan_http_bytes(ip, port, path_and_query, content_type, extra_headers, body, 20).await?;
+    let (status, bytes) = post_lan_http_bytes(
+        ip,
+        port,
+        path_and_query,
+        content_type,
+        extra_headers,
+        body,
+        20,
+    )
+    .await?;
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -545,8 +563,13 @@ pub(crate) async fn handle_tcp_connection(
             return;
         }
         _ => {
-            write_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Bad Request")
-                .await;
+            write_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                b"Bad Request",
+            )
+            .await;
             return;
         }
     };
@@ -555,18 +578,41 @@ pub(crate) async fn handle_tcp_connection(
     let path = target.split('?').next().unwrap_or("");
 
     if path.starts_with("/v2/") {
-        handle_v2_route(&mut stream, peer_v4, &runtime, &method, path, &headers, &body).await;
+        handle_v2_route(
+            &mut stream,
+            peer_v4,
+            &runtime,
+            &method,
+            path,
+            &headers,
+            &body,
+        )
+        .await;
         return;
     }
 
     // Legacy v1 TV compatibility routes (`/`, `/push`, `/sync`, `/pair`, `/peer/sync`).
     if runtime.serves_legacy_tv() {
-        legacy::handle_legacy_route(&mut stream, peer_v4, &runtime, &method, &target, &headers, &body)
-            .await;
+        legacy::handle_legacy_route(
+            &mut stream,
+            peer_v4,
+            &runtime,
+            &method,
+            &target,
+            &headers,
+            &body,
+        )
+        .await;
         return;
     }
 
-    write_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Not Found").await;
+    write_response(
+        &mut stream,
+        "404 Not Found",
+        "text/plain; charset=utf-8",
+        b"Not Found",
+    )
+    .await;
 }
 
 async fn handle_v2_route(
@@ -579,8 +625,13 @@ async fn handle_v2_route(
     body: &[u8],
 ) {
     if method != "POST" {
-        write_response(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Method Not Allowed")
-            .await;
+        write_response(
+            stream,
+            "405 Method Not Allowed",
+            "text/plain; charset=utf-8",
+            b"Method Not Allowed",
+        )
+        .await;
         return;
     }
 
@@ -588,12 +639,23 @@ async fn handle_v2_route(
         "/v2/connect/request" => handle_v2_connect_request(stream, peer_v4, runtime, body).await,
         "/v2/connect/poll" => handle_v2_connect_poll(stream, runtime, body).await,
         "/v2/connect/cancel" => handle_v2_connect_cancel(stream, runtime, body).await,
-        "/v2/catalog" | "/v2/source/pkg" | "/v2/source/push" | "/v2/source/cookies/push"
-        | "/v2/library/sync" | "/v2/handoff" | "/v2/bye" => {
+        "/v2/catalog"
+        | "/v2/source/pkg"
+        | "/v2/source/push"
+        | "/v2/source/cookies/push"
+        | "/v2/library/sync"
+        | "/v2/handoff"
+        | "/v2/bye" => {
             handle_v2_encrypted_route(stream, runtime, path, headers, body).await;
         }
         _ => {
-            write_response(stream, "404 Not Found", "text/plain; charset=utf-8", b"Not Found").await;
+            write_response(
+                stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                b"Not Found",
+            )
+            .await;
         }
     }
 }
@@ -718,7 +780,12 @@ async fn handle_v2_connect_request(
         let kp_b = match EphemeralKeypair::generate() {
             Ok(k) => k,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
@@ -726,35 +793,60 @@ async fn handle_v2_connect_request(
         let nonce_b = match random_b64url(16) {
             Ok(n) => n,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let shared = match kp_b.agree(&req.ecdh_pub_a) {
             Ok(s) => s,
             Err(e) => {
-                write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let derived = match derive_handshake_keys(&shared, &req.nonce_a, &nonce_b) {
             Ok(d) => d,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let cipher = match SessionCipher::new_responder(&derived.session_key) {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let session_id = match random_b64url(16) {
             Ok(id) => id,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
@@ -887,7 +979,12 @@ async fn handle_v2_connect_request(
         let kp_b = match EphemeralKeypair::generate() {
             Ok(k) => k,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
@@ -895,35 +992,60 @@ async fn handle_v2_connect_request(
         let nonce_b = match random_b64url(16) {
             Ok(n) => n,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let shared = match kp_b.agree(&req.ecdh_pub_a) {
             Ok(s) => s,
             Err(e) => {
-                write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let derived = match derive_handshake_keys(&shared, &req.nonce_a, &nonce_b) {
             Ok(d) => d,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let cipher = match SessionCipher::new_responder(&derived.session_key) {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
         let session_id = match random_b64url(16) {
             Ok(id) => id,
             Err(e) => {
-                write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                )
+                .await;
                 return;
             }
         };
@@ -1034,7 +1156,12 @@ async fn handle_v2_connect_request(
     let kp_b = match EphemeralKeypair::generate() {
         Ok(k) => k,
         Err(e) => {
-            write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+            write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "ok": false, "error": e }),
+            )
+            .await;
             return;
         }
     };
@@ -1042,21 +1169,36 @@ async fn handle_v2_connect_request(
     let nonce_b = match random_b64url(16) {
         Ok(n) => n,
         Err(e) => {
-            write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+            write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "ok": false, "error": e }),
+            )
+            .await;
             return;
         }
     };
     let shared = match kp_b.agree(&req.ecdh_pub_a) {
         Ok(s) => s,
         Err(e) => {
-            write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": e })).await;
+            write_json(
+                stream,
+                "400 Bad Request",
+                &json!({ "ok": false, "error": e }),
+            )
+            .await;
             return;
         }
     };
     let derived = match derive_handshake_keys(&shared, &req.nonce_a, &nonce_b) {
         Ok(d) => d,
         Err(e) => {
-            write_json(stream, "500 Internal Server Error", &json!({ "ok": false, "error": e })).await;
+            write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "ok": false, "error": e }),
+            )
+            .await;
             return;
         }
     };
@@ -1121,11 +1263,7 @@ async fn handle_v2_connect_request(
     .await;
 }
 
-async fn handle_v2_connect_poll(
-    stream: &mut TcpStream,
-    runtime: &Arc<LanRuntime>,
-    body: &[u8],
-) {
+async fn handle_v2_connect_poll(stream: &mut TcpStream, runtime: &Arc<LanRuntime>, body: &[u8]) {
     let req: V2ConnectPollBody = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
@@ -1134,7 +1272,9 @@ async fn handle_v2_connect_poll(
         }
     };
 
-    let Some(mut rx) = runtime.subscribe_pending_incoming(&req.req_id, &req.from_device_id, &req.nonce_a) else {
+    let Some(mut rx) =
+        runtime.subscribe_pending_incoming(&req.req_id, &req.from_device_id, &req.nonce_a)
+    else {
         write_json(stream, "200 OK", &json!({ "status": "timeout" })).await;
         return;
     };
@@ -1192,11 +1332,7 @@ async fn handle_v2_connect_poll(
     }
 }
 
-async fn handle_v2_connect_cancel(
-    stream: &mut TcpStream,
-    runtime: &Arc<LanRuntime>,
-    body: &[u8],
-) {
+async fn handle_v2_connect_cancel(stream: &mut TcpStream, runtime: &Arc<LanRuntime>, body: &[u8]) {
     if let Ok(req) = serde_json::from_slice::<V2ConnectPollBody>(body) {
         runtime.cancel_pending_incoming(&req.req_id, &req.from_device_id, &req.nonce_a);
     }
@@ -1226,13 +1362,14 @@ async fn import_received_lan_cookies(
             .get_package(&import_sid)
             .ok_or_else(|| crate::i18n_err::key("error.lanPeerSourceNotInstalled"))?;
         let source_name = pkg.manifest.name.clone();
-        let authorized_origins =
-            resolve_authorized_cookie_origins_for_lan(&store, &import_sid, &pkg, apply_side_effects);
-        let status = crate::source::clearance::import_lan_cookies(
+        let authorized_origins = resolve_authorized_cookie_origins_for_lan(
+            &store,
             &import_sid,
-            bundle,
-            &authorized_origins,
-        )?;
+            &pkg,
+            apply_side_effects,
+        );
+        let status =
+            crate::source::clearance::import_lan_cookies(&import_sid, bundle, &authorized_origins)?;
         Ok::<(String, usize, usize), String>((
             source_name,
             status.cookie_count,
@@ -1287,7 +1424,12 @@ async fn handle_v2_encrypted_route(
     let plaintext = match session.cipher.open(&session.session_id, &req_scope, body) {
         Ok(pt) => pt,
         Err(err) => {
-            write_json(stream, "401 Unauthorized", &json!({ "ok": false, "error": err })).await;
+            write_json(
+                stream,
+                "401 Unauthorized",
+                &json!({ "ok": false, "error": err }),
+            )
+            .await;
             return;
         }
     };
@@ -1451,8 +1593,13 @@ async fn handle_v2_encrypted_route(
                 .map_err(|_| crate::i18n_err::key("error.lanRequestFormatInvalid"));
             match parsed {
                 Ok(incoming) => {
-                    let clean_incoming = sanitize_lan_sync_payload(incoming, &runtime.source_store);
-                    let local_snap = runtime.local_sync_snapshot();
+                    let requested = incoming.source_org.is_some();
+                    let full = runtime.full_source_org_with(&session.peer);
+                    let mut clean_incoming =
+                        sanitize_lan_sync_payload(incoming, &runtime.source_store);
+                    let mut local_snap = runtime.local_sync_snapshot();
+                    clean_incoming.restrict_source_org(requested, full);
+                    local_snap.restrict_source_org(requested, full);
                     runtime.emit_json(
                         "hg:lan-sync-received",
                         &LanSyncReceivedEvent {
@@ -1544,7 +1691,12 @@ async fn handle_v2_encrypted_route(
             }
         }
         Err(err) => {
-            write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": err })).await;
+            write_json(
+                stream,
+                "400 Bad Request",
+                &json!({ "ok": false, "error": err }),
+            )
+            .await;
         }
     }
 }

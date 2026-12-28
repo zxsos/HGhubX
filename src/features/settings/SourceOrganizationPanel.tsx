@@ -33,11 +33,20 @@ export function SourceOrganizationFields({ sourceId, sourceName, organization, c
         ...(aliasChanged ? { alias: normalizedAlias } : {}),
         ...(note !== initial.note ? { note } : {}),
       };
-      const changed = !!groups.name.trim() || groups.ids.join() !== groupIdsOf(initial).join();
+      // Apply only the user's edits to the latest state, not the stale panel snapshot.
+      const original = new Set(groupIdsOf(initial));
+      const selected = new Set(groups.ids);
+      const removed = [...original].filter(id => !selected.has(id));
+      const added = groups.ids.filter(id => !original.has(id));
+      const changed = !!groups.name.trim() || removed.length > 0 || added.length > 0;
       const result = aliasChanged || note !== initial.note || changed
         ? commit(state => {
           const next = updateOrganizationEntry(state, sourceId, updates);
-          return changed ? applyGroupSelection(next, [sourceId], groups, "replace") : next;
+          if (!changed) return next;
+          const current = new Set(groupIdsOf(organizationEntry(next, sourceId)));
+          const drop = { ids: removed.filter(id => current.has(id)), name: "" };
+          const kept = applyGroupSelection(next, [sourceId], drop, "remove");
+          return applyGroupSelection(kept, [sourceId], { ...groups, ids: added }, "add");
         }) : "";
       if (result) setError(result);
       else onDone();
