@@ -212,6 +212,28 @@ pub(crate) fn auto_candidates(
     candidates
 }
 
+pub(crate) fn auto_fallback_candidates(
+    backup_fixed: &[String],
+    items: &[Value],
+    current: &str,
+    trusted: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    let fixed: Vec<String> = backup_fixed.iter().filter_map(|raw| crate::net::normalize_base(raw)).collect();
+    let mut push = |origin: String| {
+        if candidates.len() < AUTO_MIRROR_MAX && seen.insert(origin.clone()) {
+            candidates.push(origin);
+        }
+    };
+    if let Some(cur) = crate::net::normalize_base(current).filter(|o| fixed.iter().any(|item| item == o)) {
+        push(cur);
+    }
+    fixed.into_iter().for_each(&mut push);
+    auto_candidates(items, current, trusted).into_iter().for_each(push);
+    candidates
+}
+
 pub(crate) fn pick_from_hits(hits: &[Hit]) -> Value {
     let winner = hits.iter().filter(|hit| hit.ok).min_by_key(|hit| hit.ms);
     let candidates: Vec<_> = hits.iter().map(Hit::json).collect();
@@ -238,16 +260,24 @@ pub async fn auto_pick() -> Value {
         Some(Ok(res)) => res,
         _ => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
     };
-    if let Ok(listing) = &listing {
-        let items = listing
-            .get("items")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+    let items = listing
+        .as_ref()
+        .ok()
+        .and_then(|res| res.get("items"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let candidates = auto_fallback_candidates(
+        &origins[1..],
+        items,
+        &crate::net::base(),
+        is_trusted_mirror,
+    );
+    if !candidates.is_empty() {
         let sem = Arc::new(tokio::sync::Semaphore::new(AUTO_MIRROR_CONCURRENCY));
         let cancel_guard = CancelGuard::new(Some(Arc::clone(&sem)));
         let mut set = tokio::task::JoinSet::new();
-        for origin in auto_candidates(items, &crate::net::base(), is_trusted_mirror) {
+        for origin in candidates {
             let permit_sem = Arc::clone(&sem);
             let cancelled = cancel_guard.flag();
             set.spawn(async move {
