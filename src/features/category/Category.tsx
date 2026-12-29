@@ -463,7 +463,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         }
         drainPreviews();
       },
-      { root, rootMargin: "420px 0px", threshold: 0 },
+      { root, rootMargin: "760px 0px", threshold: 0 },
     );
     observerRef.current = observer;
     for (const key of remaining) {
@@ -558,13 +558,16 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     [channels],
   );
   const heroLoading = useMemo(() => {
-    if (!videoChannels.length || paused || hero.slides.length >= MIN_HERO_SLIDES) return false;
+    if (!active || !videoChannels.length || paused || hero.slides.length >= MIN_HERO_SLIDES) return false;
     const byChannel = previews.scope === previewScope ? previews.byChannel : undefined;
-    return videoChannels.some((ch) => {
+    let anySettled = false;
+    for (const ch of videoChannels) {
       const entry = byChannel?.get(ch.id);
-      return queuedPreviewsRef.current.has(ch.id) || entry?.loading || !entry;
-    });
-  }, [videoChannels, paused, hero.slides.length, previews, previewScope]);
+      if (entry?.loading === false) anySettled = true;
+      if (queuedPreviewsRef.current.has(ch.id) || entry?.loading) return true;
+    }
+    return !anySettled;
+  }, [active, videoChannels, paused, hero.slides.length, previews, previewScope]);
   const handleOpenHeroSlide = useCallback((slide: CategoryHeroSlide) => {
     push(buildCardOpenPage(slide.video, slide.channelVideos, slide.channelLabel || tr("category.discover")));
   }, [push]);
@@ -1148,7 +1151,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     rootMargin: "300px",
   });
 
-  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollContainer);
+  useInplaceSearchShortcut(capabilities.search && (hasServerSorts || isFeedChannel) && !searching, () => setSearching(true), scrollContainer);
   const ChannelGlyph = resolveCatalogIcon(channelMeta?.icon, IFilm);
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -1166,7 +1169,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
           ) : !isFeedChannel && (
             <VideoSortMenu value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
           ))}
-          {capabilities.search && (
+          {capabilities.search && (hasServerSorts || isFeedChannel) && (
             <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>
           )}
         </div>
