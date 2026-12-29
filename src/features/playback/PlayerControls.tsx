@@ -164,7 +164,7 @@ const DesktopSeekBar = memo(function DesktopSeekBar({
       const f = duration > 0 ? Math.max(0, Math.min(1, clampedTime / duration)) : 0;
       if (playedRef.current) playedRef.current.style.transform = `scaleX(${f})`;
       if (thumbRef.current) thumbRef.current.style.transform = `translate3d(${f * 100}%, 0, 0)`;
-      if (inputRef.current && previewRef.current === null) {
+      if (inputRef.current) {
         inputRef.current.value = String(clampedTime);
       }
     };
