@@ -4,6 +4,7 @@ import { clearDesktopVideoDimensions, reportDesktopVideoDimensions } from "../..
 import { isAndroid } from "../../../shared/api/api";
 import { isNativePipActive, subscribeNativePip } from "../nativePip";
 import { registerVideoPlayWanted } from "../mediaSession";
+import { decoderMode, setDecoderMode as persistDecoderMode, subscribeNativeEngine, type DecoderMode } from "./engine";
 import { connect, exposeTexture, renderFrames, type Clock } from "./transport";
 
 export type NativeProps = VideoSurfaceProps & {
@@ -20,8 +21,9 @@ export function startNative(
   const initial = read();
   const owner = Symbol("native-surface");
   const clock: Clock = { time: initial.startAt, duration: 0, paused: true, ended: false,
-    ready: false, error: false, width: 0, height: 0 };
+    ready: false, error: false, width: 0, height: 0, live: false };
   let rate = initial.rate ?? 1, muted = !!initial.muted, volume = initial.volume ?? 1;
+  let activeDecoderMode: DecoderMode = decoderMode();
   let wanted = initial.wanted, sentPlay = false, stopped = false, failed = false;
   let poll = 0, seekTarget = initial.startAt > 0 ? initial.startAt : null;
   let seeking = false, reportedSize = "", reachedEnd = false, introDone = false;
@@ -34,7 +36,7 @@ export function startNative(
       if (!stopped) initial.fallback(clock.time, wanted);
     });
   };
-  const player = connect(initial.route, abort);
+  const player = connect(initial.route, activeDecoderMode, abort);
   const visible = () => !document.hidden || isNativePipActive() || !!read().backgroundPlay;
   const applyPlay = () => {
     if (stopped || failed) return;
@@ -60,7 +62,7 @@ export function startNative(
   };
   const pause = () => { wanted = false; applyPlay(); };
   const seek = (seconds: number) => {
-    if (stopped || !Number.isFinite(seconds)) return;
+    if (stopped || !Number.isFinite(seconds) || clock.live) return;
     clock.time = Math.max(0, clock.duration > 0 ? Math.min(seconds, clock.duration) : seconds);
     seekTarget = clock.time;
     reachedEnd = false;
@@ -81,9 +83,14 @@ export function startNative(
     event("ratechange");
   };
   const mute = (value: boolean) => { muted = value; setVolume(volume); };
+  const applyDecoderMode = async (next: DecoderMode) => {
+    if (stopped || failed || next === activeDecoderMode) return;
+    activeDecoderMode = next;
+    await player.setDecoderMode(next);
+  };
   const properties: PropertyDescriptorMap = {
     currentTime: { get: () => clock.time, set: seek },
-    duration: { get: () => clock.duration },
+    duration: { get: () => (clock.live ? Number.POSITIVE_INFINITY : clock.duration) },
     videoWidth: { get: () => clock.width }, videoHeight: { get: () => clock.height },
     readyState: { get: () => clock.ready ? 4 : 0 }, seeking: { get: () => seeking },
     paused: { get: () => clock.paused }, ended: { get: () => clock.ended },
@@ -97,6 +104,11 @@ export function startNative(
     el: () => video, play, pause, seek, volume: setVolume, rate: setRate, mute,
     tracks: () => player.trackCommand<import("./tracks").TrackList>("tracks"),
     selectTrack: (kind, id) => player.trackCommand<void>(kind, id),
+    stats: () => player.stats(),
+    setDecoderMode: async (next) => {
+      persistDecoderMode(next);
+      await applyDecoderMode(next);
+    },
     retry: abort, toggle: () => wanted ? pause() : play(),
     isActive: () => !stopped && !failed && visible(), isPlayWanted: () => wanted,
     stash: (_, desire) => { if (desire !== undefined) { wanted = desire; applyPlay(); } },
@@ -106,11 +118,15 @@ export function startNative(
   const stopRendering = isAndroid ? exposeTexture(player, host)
     : canvas ? renderFrames(player, canvas, clock, abort) : () => {};
   const unpip = subscribeNativePip(applyPlay);
+  const unsubEngine = subscribeNativeEngine(() => {
+    const next = decoderMode();
+    if (next !== activeDecoderMode) void applyDecoderMode(next);
+  });
   const began = performance.now();
   const end = () => {
     if (reachedEnd) return;
     reachedEnd = true;
-    if (read().loop) { seek(0); sentPlay = false; play(); return; }
+    if (read().loop && !clock.live) { seek(0); sentPlay = false; play(); return; }
     clock.ended = true;
     clock.paused = true;
     sentPlay = false;
@@ -121,6 +137,7 @@ export function startNative(
   };
   const sync = (next: Clock) => {
     const p = read();
+    clock.live = !!next.live;
     if (next.ended && !next.error && seekTarget === null && !seeking) {
       if (!next.ready) abort();
       else end();
@@ -137,12 +154,12 @@ export function startNative(
       p.onSize?.(next.width, next.height, p.measurementKey ?? p.src);
       if (p.reportPortraitDock) reportDesktopVideoDimensions(next.width, next.height, owner);
     }
-    if (next.duration > 0 && clock.duration !== next.duration) {
+    if (!clock.live && next.duration > 0 && clock.duration !== next.duration) {
       clock.duration = next.duration;
       event("durationchange"); p.onDuration?.(clock.duration);
     }
     const intro = p.skipIntroSecs ?? 0, outro = p.skipTiming === "both" ? p.skipOutroSecs ?? 0 : 0;
-    const canSkip = !!p.skipTiming && clock.duration > intro + outro + 15;
+    const canSkip = !clock.live && !!p.skipTiming && clock.duration > intro + outro + 15;
     if (!introDone && clock.duration) {
       if (canSkip && intro && seekTarget === null && clock.time < .5) seek(intro);
       introDone = true;
@@ -150,7 +167,7 @@ export function startNative(
     if (seekTarget !== null) {
       const target = seekTarget;
       seekTarget = null;
-      void player.send("seek", target);
+      if (!clock.live) void player.send("seek", target);
       if (first) applyPlay();
       waitingSince = 0;
       return;
@@ -204,7 +221,7 @@ export function startNative(
       window.clearTimeout(poll);
       window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, sleep);
       document.removeEventListener("visibilitychange", applyPlay);
-      stopRendering(); unbind(); unpip();
+      stopRendering(); unbind(); unpip(); unsubEngine();
       clearDesktopVideoDimensions(owner);
       void player.close();
       for (const name of Object.keys(properties)) Reflect.deleteProperty(video, name);
