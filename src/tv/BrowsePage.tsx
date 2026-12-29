@@ -330,7 +330,7 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
         <h1>{tr("tv.browse")}</h1>
       </header>
       <div className="tv-tabs-rail-wrap">
-        <div className="tv-tabs-rail" data-tv-region="browse-channels">
+        <div className="tv-tabs-rail" data-tv-region="browse-channels" data-tv-columns={channels.length}>
           {channels.map((c) => (
             <button
               key={c.id}

@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
+import { type CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
 import { api, catalogSortDefaultKey } from "../shared/api/api";
-import { N_, tr, useLocale, type MessageKey } from "../shared/i18n";
+import { formatI18nList, N_, tr, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { contentKey, needsLibraryMetadata, type TvContent } from "./model";
 import { rankCard, videoCard } from "./catalogCards";
@@ -8,6 +8,7 @@ import { qualifyVisiblePosts } from "./postEligibility";
 import { indexMetadata } from "./search/catalog";
 import { formatTvDisplayError, useTvAutoRetryOnCookies, type TvDisplayError } from "./siteAccessError";
 import { useTvLibrary, useTvSource } from "./TvProvider";
+import { tvLite } from "./display";
 import { TvCard, TvCoverImg, TvStatus } from "./ui";
 import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
 
@@ -72,7 +73,7 @@ const HomeSpotlight = memo(function HomeSpotlight({
   if (!spotlight) return null;
   return (
     <div className="tv-spotlight" aria-hidden="true">
-      {spotlight.content.cover && (
+      {!tvLite && spotlight.content.cover && (
         <div className="tv-spotlight-backdrop">
           <TvCoverImg src={spotlight.content.cover} fallbacks={spotlight.content.coverFallbacks} loading="eager" />
         </div>
@@ -88,7 +89,7 @@ const HomeSpotlight = memo(function HomeSpotlight({
               ? tr("common.posts")
               : spotlight.content.episodeCount
                 ? tr("tv.eps", spotlight.content.episodeCount)
-                : tr("tv.viewDetails")}
+                : formatI18nList(spotlight.content.tags.slice(0, 3)) || tr("tv.viewDetails")}
           </span>
           {spotlight.resumeText && (
             <span className="tv-spotlight-resume">{spotlight.resumeText}</span>
@@ -183,6 +184,11 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
         if (!current) return;
         if (recItems.length > 0) {
           next.push({ id: "推荐", title: N_("common.recommended"), kind: "builtin", items: recItems });
+        }
+        // 副片架可能很慢。只在推荐确实有可展示内容时提前解除加载态。
+        if (extraTasks.length && recItems.some(item => !blockReason(item.tags))) {
+          setRows(next.slice());
+          setBusy(false);
         }
         const settled = await extraSettledTask;
         if (!current) return;
@@ -306,6 +312,8 @@ export default memo(function HomePage({ onOpen, active = true }: { onOpen: (cont
           <div
             className="tv-shelf-track"
             data-tv-region={`home-${row.id}`}
+            data-tv-columns={row.items.length}
+            style={{ "--tv-shelf-size": row.items.length } as CSSProperties}
             data-tv-scroll-id={`home-${row.id}`}
             onFocusCapture={handleTrackFocus}
           >
