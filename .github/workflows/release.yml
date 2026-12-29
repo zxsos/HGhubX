@@ -339,6 +339,17 @@ jobs:
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
         run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 缓存 macOS arm64 内置 LGPL libmpv
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/target/bundled-libmpv/macos-arm64
+          key: macos-libmpv-lgpl-arm64-v0.41.0-${{ hashFiles('scripts/build-macos-libmpv-lgpl.sh') }}
+      - name: 缓存 macOS x86_64 内置 LGPL libmpv
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.quick) }}
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/target/bundled-libmpv/macos-x86_64
+          key: macos-libmpv-lgpl-x86_64-v0.41.0-${{ hashFiles('scripts/build-macos-libmpv-lgpl.sh') }}
       - name: 构建并分别打包（arm64 / x86_64 dmg）
         shell: bash
         run: |
@@ -548,8 +559,8 @@ jobs:
           mkdir -p artifacts
           cp src-tauri/target/release/bundle/deb/*.deb "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb"
           cp src-tauri/target/release/bundle/rpm/*.rpm "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm"
-          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -F "/usr/lib/hghubx/libmpv.so.2"
-          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -F "/usr/lib/hghubx/LIBMPV-LGPL-NOTICE.txt"
+          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -E "(^|[[:space:]./])usr/lib/hghubx/libmpv\.so\.2$"
+          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -E "(^|[[:space:]./])usr/lib/hghubx/LIBMPV-LGPL-NOTICE\.txt$"
           if command -v rpm >/dev/null 2>&1; then
             rpm -qlp "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm" | grep -F "/usr/lib/hghubx/libmpv.so.2"
             rpm -qlp "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm" | grep -F "/usr/lib/hghubx/LIBMPV-LGPL-NOTICE.txt"

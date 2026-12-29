@@ -103,6 +103,7 @@ mkdir -p "$WORK/build-ffmpeg"
     --disable-programs \
     --disable-debug \
     --disable-autodetect \
+    --enable-pthreads \
     --enable-zlib \
     --enable-iconv \
     --enable-vaapi \

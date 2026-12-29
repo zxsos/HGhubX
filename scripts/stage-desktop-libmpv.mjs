@@ -26,11 +26,6 @@ const PINNED = {
     url: `${MPV_NATIVES_BASE}/mpv-natives-windows-x86_64-0.41.0.dll`,
     sha256: "b70fb7f0252a7c93bdda06468d36542ad0662a4946a17e1adc56cff0de81024f",
   },
-  macos: {
-    name: "mpv-natives-macos-universal-0.41.0.dylib",
-    url: `${MPV_NATIVES_BASE}/mpv-natives-macos-universal-0.41.0.dylib`,
-    sha256: "bc6eeadc24dce8d7f2db91a3b15a7aeb31b13a8d2d2fc2cbf237e796ab6f7b08",
-  },
 };
 
 const REQUIRED_SYMBOLS = [
@@ -194,14 +189,17 @@ function stageMacos(arch) {
   }
   const outDir = path.join(stageBase, `macos-${arch}`);
   fs.mkdirSync(outDir, { recursive: true });
-  const universalSrc = ensureDownloaded(PINNED.macos);
-  const noticeSrc = ensureDownloaded(PINNED.notice);
 
   const dylibOut = path.join(outDir, "libmpv.2.dylib");
   const noticeOut = path.join(outDir, "LIBMPV-LGPL-NOTICE.txt");
-  fs.copyFileSync(noticeSrc, noticeOut);
 
-  run("lipo", [universalSrc, "-thin", arch, "-output", dylibOut]);
+  if (!fs.existsSync(dylibOut) || !fs.existsSync(noticeOut)) {
+    console.log(`[stage-desktop-libmpv] Building macOS (${arch}) LGPL libmpv.2.dylib from pinned sources...`);
+    run("bash", [path.join(root, "scripts", "build-macos-libmpv-lgpl.sh"), arch, outDir], { stdio: "inherit" });
+  } else {
+    console.log(`[stage-desktop-libmpv] Using cached macOS (${arch}) LGPL libmpv.2.dylib, running verification...`);
+  }
+
   fs.chmodSync(dylibOut, 0o644);
   run("install_name_tool", ["-id", "@rpath/libmpv.2.dylib", dylibOut]);
   run("codesign", ["--force", "--sign", "-", "--timestamp=none", dylibOut]);
@@ -224,6 +222,15 @@ function stageMacos(arch) {
     );
   if (badDeps.length > 0) {
     fail(`libmpv.2.dylib links non-system libraries: ${badDeps.join(", ")}`);
+  }
+  const exported = new Set(
+    run("nm", ["-gU", dylibOut])
+      .split(/\r?\n/)
+      .map((l) => l.trim().split(/\s+/).pop() ?? ""),
+  );
+  const missingSyms = REQUIRED_SYMBOLS.filter((sym) => !exported.has(`_${sym}`));
+  if (missingSyms.length > 0) {
+    fail(`libmpv.2.dylib missing exported symbols: ${missingSyms.join(", ")}`);
   }
   assertBinaryLgplStrings(dylibOut);
 
