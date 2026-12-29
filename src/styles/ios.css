@@ -20,8 +20,8 @@
   --ios-edge:rgb(224 234 252 / .09); --ios-highlight:rgb(240 246 255 / .08);
   --ios-glass:#14171f; --ios-glass-solid:#11141b; --ios-selected:#f4f6fa; --ios-scrim:rgb(4 6 10 / .68);
   --ios-shadow:0 14px 36px rgb(0 0 0 / .46);
-  --ios-page-inset:16px;
-  --ios-page-inset:clamp(16px,2.5vw,32px);
+  --ios-page-inset:18px;
+  --ios-page-inset:clamp(18px,2.5vw,32px);
   --ios-content-max:1720px;
   --r-xs:8px; --r-sm:12px; --r-md:20px; --r-lg:28px; --r-ctl:var(--r-sm);
   --nav-h:76px;
@@ -299,7 +299,7 @@ html[data-cover-aspect="landscape"] .video-details-panel .ios-row-card { width:c
    active everywhere; symmetric horizontal padding centers content at --ios-content-max. */
 .ios-page { container-type:inline-size; background:var(--p-bg); --ios-content-max:1720px; }
 @supports (width:1cqi) {
-  .ios-page { --ios-page-inset:clamp(16px,2.4cqi,32px); }
+  .ios-page { --ios-page-inset:clamp(18px,2.4cqi,32px); }
 }
 .ios-page.is-rank-page { --ios-content-max:1120px; }
 .ios-page.is-post-detail-page { --ios-content-max:960px; }
