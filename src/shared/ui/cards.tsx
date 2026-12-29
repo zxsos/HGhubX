@@ -141,7 +141,8 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   } : {};
   const selection = selectionMode ? <span className="ios-poster-select" aria-hidden="true">{selected && <ICheck size={16} strokeWidth={2.4} />}</span> : null;
   const className = `ios-poster${hasLongPress ? " has-long-press" : ""}${selected ? " is-selected" : ""}`;
-  const ariaLabel = selectionMode ? `${selected ? tr("shared.deselect") : tr("shared.select")} ${title}` : title;
+  const selectPrefix = selected ? tr("shared.deselect") : tr("shared.select");
+  const ariaLabel = selectionMode ? (/[A-Za-z0-9]$/.test(selectPrefix) ? `${selectPrefix} ${title}` : `${selectPrefix}${title}`) : title;
   if (blockedReason) return <Button onClick={open} className={className} aria-label={selectionMode ? ariaLabel : tr("shared.contentMatchedABlockedTagView")}
     aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
     <span className="ios-poster-art flex flex-col items-center justify-center gap-3 px-3 text-center text-mut">
