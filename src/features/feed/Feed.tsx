@@ -226,26 +226,7 @@ export default function Feed({
   const videoSize = vsize.key === measurementKey || (vsize.scope === permissionKey && vsize.w > 0 && vsize.h > 0)
     ? vsize
     : { key: measurementKey, scope: permissionKey, w: 0, h: 0 };
-  /* Keep playback hints in one slot ("playback-hint"), and in fullscreen wait when the
-     current series has no confirmed aspect ratio yet so landscape rotation settles first. */
-  const [pendingEpisodeToast, setPendingEpisodeToast] = useState<string | null>(null);
-  const showEpisodeToast = useCallback((msg: string, immediate = false) => {
-    if (immediate || isDesktop || !fs) { toast(msg, "info", "playback-hint"); return; }
-    setPendingEpisodeToast(msg);
-  }, [fs, isDesktop, toast]);
-  useEffect(() => {
-    if (!pendingEpisodeToast) return;
-    if (err) { setPendingEpisodeToast(null); return; }
-    if (!fs || isDesktop) {
-      setPendingEpisodeToast(null);
-      toast(pendingEpisodeToast, "info", "playback-hint");
-      return;
-    }
-    if (videoSize.h <= 0 || videoSize.w <= 0) return;
-    setPendingEpisodeToast(null);
-    toast(pendingEpisodeToast, "info", "playback-hint");
-  }, [err, fs, isDesktop, pendingEpisodeToast, toast, videoSize]);
-  useFeedResumeToast(episodeState, { active, allowed, kind, curId, curEp, accountScope, playUrl, err, showEpisodeToast });
+  const showEpisodeToast = useFeedResumeToast(episodeState, { active, allowed, kind, curId, curEp, accountScope, playUrl, err, fs, isDesktop, toast, videoSize });
   // 等播放画面就绪再提示，启动动画/协议、加载失败和其他面板不叠加教程。
   const showHoldGuide = !isDesktop && !holdGuide.seen && active && allowed
     && !!playUrl && duration > 0 && !err && !panel && !tagMenu && !controlsLocked && !shortcutsOpen;
