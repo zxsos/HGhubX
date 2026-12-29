@@ -234,7 +234,7 @@ mkdir -p "$WORK/build-ffmpeg"
     --enable-libdav1d \
     --enable-muxer=spdif \
     --enable-encoder=mjpeg,png \
-    "${FFMPEG_EXTRA[@]}"
+    ${FFMPEG_EXTRA[@]+"${FFMPEG_EXTRA[@]}"}
   make -j"$NPROC"
   make install
 )
@@ -270,7 +270,7 @@ chmod +x "$WORK/bin/pkg-config-static"
     --disable-libunibreak \
     --disable-test \
     --disable-profile \
-    "${LIBASS_EXTRA[@]}"
+    ${LIBASS_EXTRA[@]+"${LIBASS_EXTRA[@]}"}
   make -j"$NPROC"
   make install
 )
@@ -293,7 +293,7 @@ ninja -C "$WORK/build-libplacebo" -j"$NPROC" install
 echo "=== [8/8] Building shared libmpv ${MPV_VER} (${ARCH}, strictly LGPLv2.1+) ==="
 fetch_and_verify "$MPV_URL" "$MPV_SHA" "$SRC/mpv.tar.gz"
 tar -xzf "$SRC/mpv.tar.gz" -C "$SRC"
-MPV_LINK_ARGS="['-arch','${ARCH}','-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}','-isysroot','${SDKROOT}','-lc++','-Wl,-dead_strip_dylibs','-framework','CoreFoundation','-framework','CoreText','-framework','ApplicationServices','-framework','VideoToolbox','-framework','CoreVideo','-framework','CoreMedia','-framework','AudioToolbox','-framework','CoreAudio','-framework','AudioUnit','-framework','Security']"
+MPV_LINK_ARGS="['-arch','${ARCH}','-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}','-isysroot','${SDKROOT}','-lc++','-Wl,-dead_strip_dylibs','-framework','Foundation','-framework','CoreFoundation','-framework','CoreServices','-framework','CoreText','-framework','ApplicationServices','-framework','VideoToolbox','-framework','CoreVideo','-framework','CoreMedia','-framework','AudioToolbox','-framework','CoreAudio','-framework','AudioUnit','-framework','Security']"
 "$MESON_BIN" setup "$WORK/build-mpv" "$SRC/mpv-${MPV_VER}" \
   "$MESON_MACHINE_FLAG" "$MESON_MACHINE_FILE" \
   --buildtype=release \
