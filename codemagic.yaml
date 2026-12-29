@@ -1,0 +1,261 @@
+# HGhubX Apple (macOS + iOS) build workflows for Codemagic Mac mini M2 (free tier compatible).
+# Intentionally has NO automatic branch/PR triggers to preserve monthly free M2 minutes;
+# triggered either from GitHub Actions (.github/workflows/release.yml when APPLE_BUILD_BACKEND=codemagic)
+# or manually from the Codemagic UI. Rollback to GitHub hosted runners requires zero edits here
+# (simply set repository variable APPLE_BUILD_BACKEND=github or delete it).
+
+definitions:
+  apple_cache: &apple_cache
+    cache_paths:
+      - $HOME/.cargo/registry
+      - $HOME/.cargo/git
+      - $CM_BUILD_DIR/src-tauri/target/bundled-libmpv
+      - $CM_BUILD_DIR/src-tauri/target/ios-spm
+      - $HOME/Library/pnpm/store
+
+  apple_scripts: &apple_scripts
+    - name: Resolve version and prepare Node/pnpm/Rust toolchain
+      script: |
+        set -euo pipefail
+        if [ -n "${APP_VERSION:-}" ]; then
+          V="${APP_VERSION#v}"
+        elif [ -n "${CM_TAG:-}" ]; then
+          V="${CM_TAG#v}"
+        else
+          V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+        fi
+        VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+        if [[ ! "$V" =~ $VERSION_PATTERN ]]; then
+          echo "Invalid version: $V" >&2
+          exit 1
+        fi
+        echo "APP_VERSION=$V" >> "$CM_ENV"
+        node scripts/set-version.mjs "$V"
+
+        if ! command -v pnpm >/dev/null 2>&1 || [ "$(pnpm --version | cut -d. -f1)" != "12" ]; then
+          npm install -g pnpm@12
+        fi
+        pnpm --version
+        node --version
+        pnpm install --frozen-lockfile
+
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+        fi
+        rustup default stable
+        RUST_TARGETS=()
+        if [ "${BUILD_MACOS:-true}" = "true" ]; then
+          RUST_TARGETS+=("aarch64-apple-darwin")
+          if [ "${QUICK:-false}" != "true" ]; then
+            RUST_TARGETS+=("x86_64-apple-darwin")
+          fi
+        fi
+        if [ "${BUILD_IOS:-true}" = "true" ]; then
+          RUST_TARGETS+=("aarch64-apple-ios")
+        fi
+        if [ "${#RUST_TARGETS[@]}" -gt 0 ]; then
+          rustup target add "${RUST_TARGETS[@]}"
+        fi
+        echo "PATH=$HOME/.cargo/bin:$PATH" >> "$CM_ENV"
+        rustc --version
+        cargo --version
+
+    - name: Build macOS (arm64 / x86_64 dmg + updater archive)
+      script: |
+        set -euo pipefail
+        if [ "${BUILD_MACOS:-true}" != "true" ]; then
+          echo "Skipping macOS build (BUILD_MACOS=${BUILD_MACOS:-})"
+          exit 0
+        fi
+        export PATH="$HOME/.cargo/bin:$PATH"
+        mkdir -p artifacts
+
+        if [ "${UPDATER_MODE:-off}" != "off" ]; then
+          if [ "${UPDATER_MODE}" = "release" ] && [ -z "${TAURI_UPDATER_PUBLIC_KEY:-}" ]; then
+            echo "UPDATER_MODE=release requires TAURI_UPDATER_PUBLIC_KEY" >&2
+            exit 1
+          fi
+          TMP_ENV="$(mktemp)"
+          RUNNER_TEMP="$(mktemp -d)" GITHUB_ENV="$TMP_ENV" \
+            node scripts/desktop-updater-release.mjs prepare "${UPDATER_MODE}"
+          # shellcheck disable=SC1090
+          set -a; source "$TMP_ENV"; set +a
+          rm -f "$TMP_ENV"
+        fi
+
+        TARGETS=("aarch64-apple-darwin:arm64")
+        if [ "${QUICK:-false}" != "true" ]; then
+          TARGETS+=("x86_64-apple-darwin:x86_64")
+        fi
+
+        pnpm run build:web
+        mkdir -p src-tauri/target
+        tiffutil -cathidpicheck \
+          src-tauri/icons/dmg-background.png \
+          src-tauri/icons/dmg-background@2x.png \
+          -out src-tauri/target/dmg-background.tiff
+
+        SCRIPT_HASH="$(shasum -a 256 scripts/build-macos-libmpv-lgpl.sh | awk '{print $1}')"
+        for spec in "${TARGETS[@]}"; do
+          TARGET="${spec%%:*}"
+          ARCH="${spec##*:}"
+          MPV_DIR="src-tauri/target/bundled-libmpv/macos-${ARCH}"
+          STAMP="$MPV_DIR/.script-sha256"
+          if [ -d "$MPV_DIR" ] && [ "$(cat "$STAMP" 2>/dev/null || true)" != "$SCRIPT_HASH" ]; then
+            echo "Invalidating stale cached libmpv in $MPV_DIR"
+            rm -rf "$MPV_DIR"
+          fi
+          node scripts/stage-desktop-libmpv.mjs macos --arch "$ARCH"
+          printf '%s\n' "$SCRIPT_HASH" > "$STAMP"
+
+          TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri build \
+            --target "$TARGET" \
+            --config "${MPV_DIR}/tauri.bundle.json"
+
+          BIN="src-tauri/target/$TARGET/release/hghubx"
+          lipo -info "$BIN"
+          archs="$(lipo -archs "$BIN" | xargs)"
+          if [ "$archs" != "$ARCH" ]; then
+            echo "Binary $TARGET expected single slice '$ARCH', got '$archs'" >&2
+            exit 1
+          fi
+          BUNDLED_MPV="src-tauri/target/$TARGET/release/bundle/macos/HGhubX.app/Contents/Frameworks/libmpv.2.dylib"
+          test -f "$BUNDLED_MPV"
+          mpv_archs="$(lipo -archs "$BUNDLED_MPV" | xargs)"
+          if [ "$mpv_archs" != "$ARCH" ]; then
+            echo "Bundled libmpv.2.dylib for $TARGET expected single slice '$ARCH', got '$mpv_archs'" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict "src-tauri/target/$TARGET/release/bundle/macos/HGhubX.app"
+
+          shopt -s nullglob
+          dmg_files=( "src-tauri/target/$TARGET/release/bundle/dmg/"*.dmg )
+          shopt -u nullglob
+          if [ "${#dmg_files[@]}" -ne 1 ] || [ ! -f "${dmg_files[0]}" ]; then
+            echo "Expected 1 DMG for $TARGET, found ${#dmg_files[@]}" >&2
+            exit 1
+          fi
+          cp "${dmg_files[0]}" "artifacts/HGhubX_${APP_VERSION}_${ARCH}.dmg"
+
+          if [ "${UPDATER_MODE:-off}" != "off" ]; then
+            BUNDLE="src-tauri/target/$TARGET/release/bundle/macos"
+            UPDATE="artifacts/HGhubX_${APP_VERSION}_${ARCH}.app.tar.gz"
+            test -d "$BUNDLE/HGhubX.app"
+            COPYFILE_DISABLE=1 tar -czf "$UPDATE" -C "$BUNDLE" HGhubX.app
+            staging="$(mktemp -d)"
+            tar -xzf "$UPDATE" -C "$staging"
+            codesign --verify --deep --strict "$staging/HGhubX.app"
+            exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$staging/HGhubX.app/Contents/Info.plist")"
+            u_archs="$(lipo -archs "$staging/HGhubX.app/Contents/MacOS/$exec_name" | xargs)"
+            if [ "$u_archs" != "$ARCH" ]; then
+              echo "Archived bundle $UPDATE expected slice '$ARCH', got '$u_archs'" >&2
+              rm -rf "$staging"
+              exit 1
+            fi
+            rm -rf "$staging"
+          fi
+        done
+
+    - name: Build iOS (unsigned ipa with LGPL MPVKit)
+      script: |
+        set -euo pipefail
+        if [ "${BUILD_IOS:-true}" != "true" ]; then
+          echo "Skipping iOS build (BUILD_IOS=${BUILD_IOS:-})"
+          exit 0
+        fi
+        export PATH="$HOME/.cargo/bin:$PATH"
+        mkdir -p artifacts
+
+        if ! command -v xcodegen >/dev/null 2>&1; then
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+        fi
+        bash scripts/select-xcode-27.sh
+
+        pnpm tauri ios init --ci
+        for plist in $(find src-tauri/gen/apple -name "Info.plist" 2>/dev/null); do
+          for key in "UISupportedInterfaceOrientations" "UISupportedInterfaceOrientations~iphone" "UISupportedInterfaceOrientations~ipad"; do
+            /usr/libexec/PlistBuddy -c "Delete :${key}" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :${key} array" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :${key}:0 string UIInterfaceOrientationPortrait" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :${key}:1 string UIInterfaceOrientationLandscapeLeft" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :${key}:2 string UIInterfaceOrientationLandscapeRight" "$plist"
+          done
+          /usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 扫描电视端二维码以配置视频源并同步数据" "$plist"
+        done
+
+        HGHUBX_IOS_MPV=1 bash scripts/build-ios-unsigned.sh "$APP_VERSION"
+        TMP_PLIST="$(mktemp)"
+        unzip -p "artifacts/HGhubX_${APP_VERSION}_ios.ipa" "Payload/*.app/Info.plist" > "$TMP_PLIST"
+        echo "=== Packaged IPA Info.plist ==="
+        /usr/libexec/PlistBuddy -c "Print :DTSDKName" "$TMP_PLIST"
+        /usr/libexec/PlistBuddy -c "Print :DTXcode" "$TMP_PLIST"
+        /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$TMP_PLIST" 2>/dev/null || true
+        rm -f "$TMP_PLIST"
+
+    - name: List built artifacts
+      script: |
+        ls -lh artifacts
+
+  apple_artifacts: &apple_artifacts
+    - artifacts/HGhubX_*.dmg
+    - artifacts/HGhubX_*.app.tar.gz
+    - artifacts/HGhubX_*.ipa
+
+workflows:
+  apple-release:
+    name: Apple Release (macOS + iOS)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 27.2
+      node: 22
+      vars:
+        HGHUBX_SKIP_TYPECHECK: "1"
+        APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
+        HGHUBX_IOS_MPV: "1"
+        BUILD_MACOS: "true"
+        BUILD_IOS: "true"
+        QUICK: "false"
+        UPDATER_MODE: "off"
+    cache: *apple_cache
+    scripts: *apple_scripts
+    artifacts: *apple_artifacts
+
+  macos-only:
+    name: macOS (arm64 + x86_64 dmg)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: 27.2
+      node: 22
+      vars:
+        HGHUBX_SKIP_TYPECHECK: "1"
+        BUILD_MACOS: "true"
+        BUILD_IOS: "false"
+        QUICK: "false"
+        UPDATER_MODE: "off"
+    cache: *apple_cache
+    scripts: *apple_scripts
+    artifacts: *apple_artifacts
+
+  ios-only:
+    name: iOS (unsigned ipa)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.2
+      node: 22
+      vars:
+        HGHUBX_SKIP_TYPECHECK: "1"
+        APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
+        HGHUBX_IOS_MPV: "1"
+        BUILD_MACOS: "false"
+        BUILD_IOS: "true"
+        QUICK: "false"
+        UPDATER_MODE: "off"
+    cache: *apple_cache
+    scripts: *apple_scripts
+    artifacts: *apple_artifacts

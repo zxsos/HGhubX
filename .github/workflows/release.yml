@@ -29,6 +29,11 @@ on:
         description: "用临时密钥验证桌面更新（范围 desktop、关闭 quick、留空 tag，不发布）"
         type: boolean
         default: false
+      apple_backend:
+        description: "Apple（macOS/iOS）构建后端：auto 跟随仓库变量 APPLE_BUILD_BACKEND（默认 github），可随时手动切回 github 或 codemagic"
+        type: choice
+        default: auto
+        options: [auto, github, codemagic]
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
       release_tag: ${{ steps.ver.outputs.release_tag }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
       updater_mode: ${{ steps.ver.outputs.updater_mode }}
+      apple_backend: ${{ steps.ver.outputs.apple_backend }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,6 +71,8 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
           VERIFY_UPDATER: ${{ inputs.verify_desktop_updater }}
           UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          INPUT_APPLE_BACKEND: ${{ inputs.apple_backend }}
+          VAR_APPLE_BACKEND: ${{ vars.APPLE_BUILD_BACKEND }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* && -n "$INPUT_TAG" && "$INPUT_TAG" != "$GITHUB_REF_NAME" ]]; then
             echo "::error::手动填写的 tag 必须与当前 tag 引用一致"
@@ -149,6 +157,14 @@ jobs:
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "updater_mode=$MODE" >> "$GITHUB_OUTPUT"
+          APPLE_BACKEND="github"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$INPUT_APPLE_BACKEND" != "auto" && -n "$INPUT_APPLE_BACKEND" ]]; then
+            APPLE_BACKEND="$INPUT_APPLE_BACKEND"
+          elif [[ "$VAR_APPLE_BACKEND" == "codemagic" ]]; then
+            APPLE_BACKEND="codemagic"
+          fi
+          echo "apple_backend=$APPLE_BACKEND" >> "$GITHUB_OUTPUT"
+          echo "apple_backend=$APPLE_BACKEND version=$V release_tag=${RELEASE_TAG:-<none>} updater_mode=$MODE"
 
   windows:
     name: Windows (setup + portable)
@@ -311,10 +327,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platforms == 'all' ||
-      inputs.platforms == 'desktop' ||
-      inputs.platforms == 'macos'
+      needs.preflight.outputs.apple_backend == 'github' && (
+        github.event_name != 'workflow_dispatch' ||
+        inputs.platforms == 'all' ||
+        inputs.platforms == 'desktop' ||
+        inputs.platforms == 'macos'
+      )
     env:
       HGHUBX_SKIP_TYPECHECK: "1"
     steps:
@@ -456,9 +474,11 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platforms == 'all' ||
-      inputs.platforms == 'ios'
+      needs.preflight.outputs.apple_backend == 'github' && (
+        github.event_name != 'workflow_dispatch' ||
+        inputs.platforms == 'all' ||
+        inputs.platforms == 'ios'
+      )
     env:
       HGHUBX_SKIP_TYPECHECK: "1"
       APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
@@ -505,6 +525,53 @@ jobs:
         with:
           name: ios
           path: artifacts/*
+          if-no-files-found: error
+
+  codemagic-apple:
+    name: Apple via Codemagic (macOS + iOS)
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    if: >-
+      needs.preflight.outputs.apple_backend == 'codemagic' && (
+        github.event_name != 'workflow_dispatch' ||
+        inputs.platforms == 'all' ||
+        inputs.platforms == 'desktop' ||
+        inputs.platforms == 'macos' ||
+        inputs.platforms == 'ios'
+      )
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: 在 Codemagic M2 上构建并回收 Apple 产物
+        env:
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          CODEMAGIC_APP_ID: ${{ vars.CODEMAGIC_APP_ID }}
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
+          BUILD_MACOS: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'desktop' || inputs.platforms == 'macos' }}
+          BUILD_IOS: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'ios' }}
+          QUICK: ${{ github.event_name == 'workflow_dispatch' && inputs.quick || false }}
+          UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/codemagic-apple-build.mjs
+      - name: 上传 macOS 产物（复用原生 macos artifact 槽位）
+        if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'desktop' || inputs.platforms == 'macos'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: artifacts-macos/*
+          if-no-files-found: error
+      - name: 上传 iOS 产物（复用原生 ios artifact 槽位）
+        if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'ios'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: artifacts-ios/*
           if-no-files-found: error
 
   linux:
@@ -750,8 +817,14 @@ jobs:
 
   verify-desktop-update:
     name: Verify desktop update manifest
-    needs: [preflight, windows, macos, linux]
-    if: needs.preflight.outputs.updater_mode == 'verify'
+    needs: [preflight, windows, macos, linux, codemagic-apple]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.outputs.updater_mode == 'verify' &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      ((needs.preflight.outputs.apple_backend == 'github' && needs.macos.result == 'success') ||
+       (needs.preflight.outputs.apple_backend == 'codemagic' && needs.codemagic-apple.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -778,8 +851,14 @@ jobs:
 
   sign-desktop-update:
     name: Sign formal desktop updates
-    needs: [preflight, windows, macos, linux]
-    if: needs.preflight.outputs.updater_mode == 'release'
+    needs: [preflight, windows, macos, linux, codemagic-apple]
+    if: >-
+      always() && !cancelled() &&
+      needs.preflight.outputs.updater_mode == 'release' &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      ((needs.preflight.outputs.apple_backend == 'github' && needs.macos.result == 'success') ||
+       (needs.preflight.outputs.apple_backend == 'codemagic' && needs.codemagic-apple.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: desktop-updater-release
@@ -819,8 +898,9 @@ jobs:
     outputs:
       notify_tag: ${{ steps.announcement.outputs.tag }}
     name: Publish GitHub Release
-    needs: [preflight, windows, android, macos, linux, ios, harmonyos, sign-desktop-update]
-    # iOS 与 HarmonyOS 未签包失败时不阻断其余正式平台，成功时随同一 Release 一并发布
+    needs: [preflight, windows, android, macos, linux, ios, harmonyos, codemagic-apple, sign-desktop-update]
+    # iOS 与 HarmonyOS 未签包失败时不阻断其余正式平台，成功时随同一 Release 一并发布；
+    # Apple 构建后端可在 github（默认）与 codemagic 之间经仓库变量 APPLE_BUILD_BACKEND 一键切换。
     if: >-
       always() &&
       !cancelled() &&
@@ -829,9 +909,14 @@ jobs:
       (needs.preflight.outputs.updater_mode != 'release' || needs.sign-desktop-update.result == 'success') &&
       needs.windows.result == 'success' &&
       needs.android.result == 'success' &&
-      needs.macos.result == 'success' &&
       needs.linux.result == 'success' &&
-      (needs.ios.result == 'success' || needs.ios.result == 'failure') &&
+      (
+        (needs.preflight.outputs.apple_backend == 'github' &&
+         needs.macos.result == 'success' &&
+         (needs.ios.result == 'success' || needs.ios.result == 'failure')) ||
+        (needs.preflight.outputs.apple_backend == 'codemagic' &&
+         needs.codemagic-apple.result == 'success')
+      ) &&
       (needs.harmonyos.result == 'success' || needs.harmonyos.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 60
