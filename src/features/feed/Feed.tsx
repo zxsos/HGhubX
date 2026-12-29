@@ -135,7 +135,7 @@ export default function Feed({
 
   const {
     idsRef, index, renderIndex, fullscreen, vpLandscape, duo, orientTransition,
-    onScroll, canAutoAdvance, go, dragFeed, settleDrag, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
+    onScroll, canAutoAdvance, advanceAfterEnd, go, dragFeed, settleDrag, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
     isItemAllowed, isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
@@ -268,7 +268,7 @@ export default function Feed({
     nextEpisode: nextEpisodeNum, lastEpisode: !!currentEpisode && nextEpisodeNum === undefined,
     nextVideoId: nextVideoId !== curId && (!capabilities.detail.episodes || (detail?.id === curId && (!episodes.length || currentEpisode)))
       ? nextVideoId : undefined,
-    canAdvance: () => isCurrentPlayback() && canAutoAdvance(), pickEp, go,
+    canAdvance: () => isCurrentPlayback() && canAutoAdvance(), pickEp, advanceAfterEnd,
   });
   const landscapeGestures = useLandscapeGestures({
     enabled: active && ((!isDesktop && fs && (rotated || vpLandscape)) || fullscreen) && !controlsLocked && !panel && !quickMenu && !tagMenu && !searching && !shortcutsOpen && !showHoldGuide && holdSpeed === 0 && orientTransition === "idle",

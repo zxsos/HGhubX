@@ -592,6 +592,17 @@ export function useFeedViewport({
     && idsRef.current[index] === curId && renderIndexRef.current === index
     && !draggingRef.current && !pinchRef.current && !scrollAnimRef.current && !pendingGoRef.current;
 
+  // Commit an automatic transition before returning. A smooth-scroll completion
+  // must not overwrite a subsequent selection, cancellation or sleep-timer stop.
+  const advanceAfterEnd = (expectedId: number) => {
+    const target = index + 1;
+    if (!canAutoAdvance() || idsRef.current[target] !== expectedId) return;
+    window.clearTimeout(swipeTimer.current);
+    resolveSwipe(target);
+    setRenderIndex(target);
+    if (mode === "home" && target >= idsRef.current.length - 3) onNearEndRef.current?.();
+  };
+
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
     const base = scrollAnimRef.current?.target ?? pendingGoRef.current?.target ?? idxRef.current;
@@ -1236,6 +1247,7 @@ export function useFeedViewport({
     orientTransition,
     onScroll,
     canAutoAdvance,
+    advanceAfterEnd,
     go,
     dragFeed,
     settleDrag,

@@ -17,7 +17,7 @@ type Options = {
   nextVideoId?: number;
   canAdvance: () => boolean;
   pickEp: (episode: number) => void;
-  go: (delta: number) => void;
+  advanceAfterEnd: (expectedId: number) => void;
 };
 
 // Read the media clock, not a wall-clock timer: buffering and pause never advance the list.
@@ -42,7 +42,7 @@ function UpNext({ clock, duration, cancel }: Pick<Options, "clock" | "duration">
 }
 
 export function useFeedAutoplay({
-  scope, mode, enabled, showNotice, clock, duration, nextEpisode, lastEpisode, nextVideoId, canAdvance, pickEp, go,
+  scope, mode, enabled, showNotice, clock, duration, nextEpisode, lastEpisode, nextVideoId, canAdvance, pickEp, advanceAfterEnd,
 }: Options) {
   const [ended, setEnded] = useState("");
   const [cancelled, setCancelled] = useState(false);
@@ -64,7 +64,7 @@ export function useFeedAutoplay({
     if (!enabled || !canAdvance() || finishedRef.current) return;
     finishedRef.current = true;
     if (mode !== "off" && nextEpisode !== undefined) pickEp(nextEpisode);
-    else if (nextVideo && !cancelRef.current) go(1);
+    else if (nextVideo && !cancelRef.current) advanceAfterEnd(nextVideoId);
     else if (lastEpisode) setEnded(scope);
   };
   return {

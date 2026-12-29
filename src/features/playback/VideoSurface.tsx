@@ -2282,6 +2282,11 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
           clearStallWatchdog(true);
           syncGapController(undefined, e.target as HTMLVideoElement);
           schedulePauseStop();
+          // A completed item must stay stopped after a hide/show cycle. A new
+          // source or explicit Play re-arms playback independently.
+          if (e.currentTarget.ended && attachedSource.current === latestSource.current) {
+            activity.setPlayWanted(false);
+          }
           if (activity.isActive()) handlePlaybackEnded();
         }}
         onError={handleVideoError}
