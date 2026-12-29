@@ -233,14 +233,6 @@ export default function Feed({
   const mediaActive = active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen;
 
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
-  const autoplay = useFeedAutoplay({
-    scope: JSON.stringify([permissionKey, playKey]), mode: prefs.autoplayMode, clock: playbackClock, duration,
-    enabled: mediaActive && allowed && kind === "video" && !err && !barScrubbing && !desktopScrubbing,
-    showNotice: !paused && !panel && !quickMenu && !controlsLocked && !clean && playingKey === playKey,
-    nextEpisode: nextEpisodeNum, lastEpisode: !!currentEpisode && nextEpisodeNum === undefined,
-    nextVideoId: nextVideoId !== curId && (!episodes.length || currentEpisode) ? nextVideoId : undefined,
-    canAdvance: () => isCurrentPlayback() && canAutoAdvance(), pickEp, go,
-  });
   const meta = buildFeedMeta(kind, detail, post, currentEpisode);
 
   const posterUrl = cover(meta.cover, 900);
@@ -268,6 +260,15 @@ export default function Feed({
     rotated, fs, clean, setClean, idle, autoIdle: phase !== "visible", setIdle, arm, wake, swipeEp, kind, curId, epMap, setEpMap: episodeState.setEpMap,
     episodesLength: episodes.length, go, dragFeed, settleDrag, duration, playUrl, playKey, setPanel, setTagMenu, toast, episodeToast: showEpisodeToast,
     holdEnabled: !isDesktop && allowed && !panel && !tagMenu && !searching && orientTransition === "idle",
+  });
+  const autoplay = useFeedAutoplay({
+    scope: JSON.stringify([permissionKey, playKey]), mode: prefs.autoplayMode, clock: playbackClock, duration,
+    enabled: mediaActive && allowed && kind === "video" && !err && !scrubbing && !desktopScrubbing,
+    showNotice: !paused && !panel && !quickMenu && !controlsLocked && !clean && playingKey === playKey,
+    nextEpisode: nextEpisodeNum, lastEpisode: !!currentEpisode && nextEpisodeNum === undefined,
+    nextVideoId: nextVideoId !== curId && (!capabilities.detail.episodes || (detail?.id === curId && (!episodes.length || currentEpisode)))
+      ? nextVideoId : undefined,
+    canAdvance: () => isCurrentPlayback() && canAutoAdvance(), pickEp, go,
   });
   const landscapeGestures = useLandscapeGestures({
     enabled: active && ((!isDesktop && fs && (rotated || vpLandscape)) || fullscreen) && !controlsLocked && !panel && !quickMenu && !tagMenu && !searching && !shortcutsOpen && !showHoldGuide && holdSpeed === 0 && orientTransition === "idle",

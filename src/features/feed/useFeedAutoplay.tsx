@@ -47,17 +47,22 @@ export function useFeedAutoplay({
   const [ended, setEnded] = useState("");
   const [cancelled, setCancelled] = useState(false);
   const cancelRef = useRef(false);
-  useEffect(() => {
+  const finishedRef = useRef(false);
+  const reset = () => {
+    finishedRef.current = false;
     cancelRef.current = false;
     setCancelled(false);
-  }, [scope, mode]);
+    setEnded("");
+  };
+  useEffect(reset, [scope, mode]);
   const nextVideo = mode === "playlist" && nextEpisode === undefined && nextVideoId !== undefined;
   const cancel = () => {
     cancelRef.current = true;
     setCancelled(true);
   };
   const onEnded = () => {
-    if (!enabled || !canAdvance()) return;
+    if (!enabled || !canAdvance() || finishedRef.current) return;
+    finishedRef.current = true;
     if (mode !== "off" && nextEpisode !== undefined) pickEp(nextEpisode);
     else if (nextVideo && !cancelRef.current) go(1);
     else if (lastEpisode) setEnded(scope);
@@ -65,7 +70,7 @@ export function useFeedAutoplay({
   return {
     onEnded,
     ended: ended === scope,
-    onPlay: () => setEnded(""),
+    onPlay: () => { if (finishedRef.current) reset(); },
     notice: enabled && showNotice && nextVideo && !cancelled && duration > 1 && Number.isFinite(duration)
       ? <UpNext clock={clock} duration={duration} cancel={cancel} /> : null,
   };
