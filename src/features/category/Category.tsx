@@ -553,6 +553,18 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     prevPickedKeysRef.current = res.pickedKeysByChannel;
     return res;
   }, [channels, previews, previewScope, paused, filterRevision, blockReason]);
+  const videoChannels = useMemo(
+    () => channels.filter((ch) => ch.kind === "video" || ch.kind === "feed"),
+    [channels],
+  );
+  const heroLoading = useMemo(() => {
+    if (!videoChannels.length || paused || hero.slides.length >= MIN_HERO_SLIDES) return false;
+    const byChannel = previews.scope === previewScope ? previews.byChannel : undefined;
+    return videoChannels.some((ch) => {
+      const entry = byChannel?.get(ch.id);
+      return queuedPreviewsRef.current.has(ch.id) || entry?.loading || !entry;
+    });
+  }, [videoChannels, paused, hero.slides.length, previews, previewScope]);
   const handleOpenHeroSlide = useCallback((slide: CategoryHeroSlide) => {
     push(buildCardOpenPage(slide.video, slide.channelVideos, slide.channelLabel || tr("category.discover")));
   }, [push]);
@@ -604,10 +616,11 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
       )}
 
       <div ref={scrollRef} className={`flex-1 scroll-y ${isMobile ? "pb-24" : "pb-8"} pt-1`} onScroll={handleCategoryScroll}>
-        {hero.slides.length >= MIN_HERO_SLIDES && (
+        {(hero.slides.length >= MIN_HERO_SLIDES || heroLoading) && (
           <CategoryHeroCarousel
             slides={hero.slides}
             showChannelLabel={hero.multiChannel}
+            loading={heroLoading}
             onOpenSlide={handleOpenHeroSlide}
           />
         )}
@@ -1135,7 +1148,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
     rootMargin: "300px",
   });
 
-  useInplaceSearchShortcut(capabilities.search && (hasServerSorts || isFeedChannel) && !searching, () => setSearching(true), scrollContainer);
+  useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollContainer);
   const ChannelGlyph = resolveCatalogIcon(channelMeta?.icon, IFilm);
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
@@ -1153,7 +1166,7 @@ export function ChannelPage({ cate, name, onBack, wide, sorts }: {
           ) : !isFeedChannel && (
             <VideoSortMenu value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
           ))}
-          {capabilities.search && (hasServerSorts || isFeedChannel) && (
+          {capabilities.search && (
             <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>
           )}
         </div>
