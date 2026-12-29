@@ -3316,6 +3316,7 @@ pub(super) fn is_non_retryable_origin_error(err: &str) -> bool {
     err == "SRC_CANCELLED"
         || err.starts_with("SRC_UNSUPPORTED:")
         || err.starts_with("SRC_RUNTIME: failed to load source script:")
+        || err.starts_with("SRC_RUNTIME: source did not export module.exports")
         || err.contains("SyntaxError:")
         || err.contains("ReferenceError:")
         || err.contains("error.sourceBrowserFetchCancelled")
