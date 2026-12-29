@@ -284,6 +284,7 @@
 | 2026-12-28 | 多源导入与分组 | 覆盖导入时原组被替换，深链无法指定组 | 单组写入绑定管理页筛选值 | 导入只对成功源追加分组，移出或替换需显式操作；保留旧版首组字段 | src/features/settings/SourceGroupPicker.tsx、src/shared/model/sourceOrganization.ts |
 | 2026-12-28 | 分组同步边界 | 电视只选置顶仍收到备注，编辑期间同步的新组可能丢失 | 全量快照缺少按端裁剪，旧草稿覆盖当前归属 | 请求与响应均按会话裁剪，单源保存只合并用户增删 | `src-tauri/src/source/lan/sync.rs`、`src/features/settings/SourceOrganizationPanel.tsx` |
 | 2026-12-29 | 启动器图标边缘 | Windows 启动器放大后圆角有杂色边 | 原 16、32 像素图含极低透明度纯白像素，旧式移动图标还可能重复留边 | 先按目标尺寸渲染不透明原稿，再按平台裁切；系统负责遮罩时不预烘圆角 | `scripts/generate-launcher-icons.mjs`、`scripts/icon-png.mjs` |
+| 2026-12-29 | 列表连播 | 片尾补偿和原生结束可能先后要求翻页 | 切条动画异步提交，期间仍指向原视频 | 共用一次结束闸门，定时器优先，自动翻页不得叠加用户手势 | `src/features/playback/VideoSurface.tsx`、`src/features/feed/useFeedViewport.ts` |
 
 新回归的追加方式：
 

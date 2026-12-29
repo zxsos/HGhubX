@@ -35,6 +35,7 @@ import type {
 import { disposeBalanceVolume, setBalanceVolume } from "./balanceVolume";
 import type { HlsQualityLevel } from "./qualityPolicy";
 import {
+  consumeExpiredSleepTimer,
   consumeSleepTimerEpisodeEnd,
   getSleepTimerSnapshot,
   SLEEP_TIMER_FIRED_EVENT,
@@ -832,6 +833,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
   activityRef.current = activity;
   useEffect(() => {
     const onSleepFired = () => {
+      nearEndFiredRef.current = true;
       setOutroCountdown(null);
       activityRef.current.pause("sleep_timer");
       flvRef.current?.pauseStream();
@@ -1983,7 +1985,10 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
   };
 
   const handlePlaybackEnded = () => {
-    if (consumeSleepTimerEpisodeEnd()) {
+    // A timeupdate near the end and the native ended event can both arrive before a feed scroll commits.
+    if (nearEndFiredRef.current || suspendedRef.current || attachedSource.current !== latestSource.current) return;
+    nearEndFiredRef.current = true;
+    if (consumeExpiredSleepTimer() || consumeSleepTimerEpisodeEnd()) {
       const v = videoRef.current;
       if (v && !v.paused) {
         try { v.pause(); } catch { /* ignore */ }
@@ -2000,7 +2005,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
     const v = videoRef.current;
     setOutroCountdown(null);
     if (!v || v.paused || !activity.isActive() || nearEndFiredRef.current) return;
-    nearEndFiredRef.current = true;
+    if (skipPrefsRef.current.mode !== "both" || !skipPrefsRef.current.outro) return;
     trace("skip.outro", { time: v.currentTime, duration: v.duration, outro: skipPrefsRef.current.outro, immediate });
     if (getSleepTimerSnapshot().mode !== "episode") {
       onToastRef.current?.(tr("player.skippedOutroPlayingNextEpisode"), "info", "playback-skip");
@@ -2010,7 +2015,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
 
   useEffect(() => {
     if (outroCountdown === null) return;
-    if (!active) { setOutroCountdown(null); return; }
+    if (!active || skipTiming !== "both" || !skipOutroSecs) { setOutroCountdown(null); return; }
     if (outroCountdown <= 0) {
       finishOutroSkip(false);
       return;
@@ -2019,7 +2024,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
       setOutroCountdown((prev) => (prev === null ? null : prev - 1));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [outroCountdown, active]);
+  }, [outroCountdown, active, skipTiming, skipOutroSecs]);
 
   const reportDuration = (v: HTMLVideoElement | null, emitZero = false) => {
     if (!v || v !== videoRef.current || attachedSource.current !== latestSource.current) return;
@@ -2127,8 +2132,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
             return;
           }
           // iOS 有时不触发 ended：靠近片尾自己补一次，保证自动连播（暂停态拖动不触发切集；排除滞后或亚秒级伪时长防首帧连跳）
-          if (!v.paused && activity.isActive() && Number.isFinite(d) && d > 1 && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
-            nearEndFiredRef.current = true;
+          if (!v.paused && !v.seeking && activity.isActive() && Number.isFinite(d) && d > 1 && v.currentTime > d - 0.3 && v.currentTime <= d + 0.5 && !nearEndFiredRef.current) {
             handlePlaybackEnded();
           }
         }}
@@ -2147,6 +2151,7 @@ const VideoSurface = forwardRef<VideoHandle, VideoSurfaceProps>(function VideoSu
         }}
         onPlay={(e) => {
           const v = e.target as HTMLVideoElement;
+          if (!v.ended) nearEndFiredRef.current = false;
           resumeLoadFromPause();
           if (activity.isActive() && activity.isPlayWanted()) flvRef.current?.resumeStream();
           syncStreamController(undefined, "normal");

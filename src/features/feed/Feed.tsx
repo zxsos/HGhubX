@@ -13,6 +13,7 @@ import { useSourceOrganization } from "../../shared/model/useSourceOrganization"
 import { useFsIdle, useHomeNavIdle } from "./fsIdle";
 import { useMobileHoldGuide } from "./useMobileHoldGuide";
 import { useFeedDetails } from "./useFeedDetails";
+import { useFeedAutoplay } from "./useFeedAutoplay";
 import { useFeedEpisodeState, useFeedResume, useFeedResumeToast } from "./useFeedResume";
 import { useFeedViewport, type FeedPanel, type PinchState } from "./useFeedViewport";
 import { useFeedTouchGestures } from "./useFeedTouchGestures";
@@ -105,7 +106,7 @@ export default function Feed({
   const playbackClock = useMemo(() => createPlaybackClock(), []);
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ key: "", scope: "", w: 0, h: 0 });
-  const [endedKey, setEndedKey] = useState("");
+  const autoNextEpisode = prefs.autoplayMode !== "off";
   const [paused, setPaused] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -134,7 +135,7 @@ export default function Feed({
 
   const {
     idsRef, index, renderIndex, fullscreen, vpLandscape, duo, orientTransition,
-    onScroll, go, dragFeed, settleDrag, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
+    onScroll, canAutoAdvance, go, dragFeed, settleDrag, stepDir, canStep, desktopNext, toggleFull, enterFs, exitFs, requestLandscapeOrientation,
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
     isItemAllowed, isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
@@ -203,7 +204,7 @@ export default function Feed({
     mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
     accountScope, lineEpoch, activeSourceRev, browserMode: activeSource?.networkMode === "browser", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
     canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canPlayFlv: Boolean(capabilities.playback.flv), canRelated: capabilities.detail.related,
-    preferDirect, preferFlv, preferHevc, selectedQualityId, skipIntroSecs: prefs.skipIntroSecs, skipOutroSecs: prefs.skipOutroSecs, panel, seatedDetail, relatedKey, permissionKey,
+    preferDirect, preferFlv, preferHevc, selectedQualityId, skipIntroSecs: prefs.skipIntroSecs, skipOutroSecs: prefs.skipOutroSecs, autoNextEpisode, panel, seatedDetail, relatedKey, permissionKey,
     playKey, playingKey, setPlayingKey, playUrl: (preferHevc && hevcUrl ? hevcUrl : mainUrl), paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
     actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,
     playUrls, playUrlsRef, hevcUrls, relatedByVideoRef, pinnedIds,
@@ -251,6 +252,14 @@ export default function Feed({
   const mediaActive = active && !tagMenu && !showHoldGuide && !searching && !shortcutsOpen;
 
   useEffect(() => { videoRef.current?.trace("page.active", { active, view: mode, video_id: curId, episode: curEp }); }, [active, mode, curId, curEp]);
+  const autoplay = useFeedAutoplay({
+    scope: JSON.stringify([permissionKey, playKey]), mode: prefs.autoplayMode, clock: playbackClock, duration,
+    enabled: mediaActive && allowed && kind === "video" && !err && !barScrubbing && !desktopScrubbing,
+    showNotice: !paused && !panel && !quickMenu && !controlsLocked && !clean && playingKey === playKey,
+    nextEpisode: nextEpisodeNum, lastEpisode: !!currentEpisode && nextEpisodeNum === undefined,
+    nextVideoId: nextVideoId !== curId && (!episodes.length || currentEpisode) ? nextVideoId : undefined,
+    canAdvance: () => isCurrentPlayback() && canAutoAdvance(), pickEp, go,
+  });
   const meta = buildFeedMeta(kind, detail, post, currentEpisode);
 
   const posterUrl = cover(meta.cover, 900);
@@ -445,7 +454,7 @@ export default function Feed({
                         <VideoSurface ref={videoRef} src={playUrl} preferDirect={preferDirect} preferFlv={preferFlv} poster={posterUrl} autoPlay active={mediaActive} reportPortraitDock={isDesktop} backgroundPlay={prefs.backgroundPlay} muted={muted} balanceVolume={prefs.balanceVolume}
                           hlsLevel={quality.plan.hlsLevel} onHlsLevelsChange={quality.setHlsLevels}
                           pictureEnhancement={pictureEnhancement} srTestOptions={srTestOptions} danmaku={danmaku.canvasProps} onToast={toast}
-                          skipTiming={kind === "video" ? (nextEpisodeNum !== undefined ? "both" : "intro") : undefined}
+                          skipTiming={kind === "video" ? (autoNextEpisode && nextEpisodeNum !== undefined ? "both" : "intro") : undefined}
                           skipIntroSecs={prefs.skipIntroSecs} skipOutroSecs={prefs.skipOutroSecs}
                           initialStartTime={initialStart?.time} initialStartKey={initialStart?.key} initialStartDuration={initialStart?.duration}
                           diagnosticContext={{ active: mediaActive, view: mode, kind, video_id: curId, episode: curEp }}
@@ -463,12 +472,12 @@ export default function Feed({
                             setVsize((prev) => (prev.key === key && prev.scope === permissionKey && prev.w === w && prev.h === h ? prev : { key, scope: permissionKey, w, h }));
                             return true;
                           }}
-                          onPlay={() => { if (isCurrentPlayback()) { setEndedKey(""); setPaused(false); } }}
+                          onPlay={() => { if (isCurrentPlayback()) { autoplay.onPlay(); setPaused(false); } }}
                           onPlaying={() => { if (isCurrentPlayback()) { setPaused(false); setWaiting(false); setErr(""); setPlayingKey(playKey); markStreamHealthy(); } }}
                           onPause={() => { if (isCurrentPlayback()) setPaused(true); }}
                           onWaiting={() => { if (isCurrentPlayback()) setWaiting(true); }}
                           onSeekWaitResolved={() => { if (playingKey === playKey && isCurrentPlayback()) setWaiting(false); }}
-                          onEnded={() => { if (!isCurrentPlayback()) return; if (nextEpisodeNum !== undefined) pickEp(nextEpisodeNum); else if (currentEpisode) setEndedKey(playKey); }}
+                          onEnded={autoplay.onEnded}
                           onClearError={() => { if (isCurrentPlayback()) setErr(""); }}
                           onError={(m, nativeErrorCode) => {
                             if (!isCurrentPlayback()) return;
@@ -535,7 +544,7 @@ export default function Feed({
           playKey={playKey} curId={curId} curEp={curEp}
           kind={kind} meta={meta} liked={liked} collected={collected} likePending={likePending} collectPending={collectPending} onLike={onLike} onFav={onFav} likeCount={likeCount} collectCount={collectCount}
           seasonContext={allowed && kind === "video" && detail?.id === curId ? {
-            detail, ended: endedKey === playKey, scope: JSON.stringify([activeSource?.id, user?.id]),
+            detail, ended: autoplay.ended, scope: JSON.stringify([activeSource?.id, user?.id]),
             sourceKey: JSON.stringify([activeSourceRev, accountScope, accountGeneration(), lineEpoch, originEpoch, revision]),
           } : undefined}
           episodes={episodes} related={related} follows={follows} followPending={followPending}
@@ -547,6 +556,7 @@ export default function Feed({
         />
       </div>
 
+      {autoplay.notice}
       {active && !controlsLocked && <LandscapeGestureHud hud={landscapeGestures.hud} />}
       {!inlineTopTools && mobileTopTools}
       {searching && mode === "context" && active && capabilities.search && (

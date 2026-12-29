@@ -587,6 +587,11 @@ export function useFeedViewport({
     }, 150);
   }, [boxRef, pinchRef, effectiveVideoIds.length, resolveSwipe, suppressScroll, clearGoSettle, scheduleGoSettle, mode, isDesktop, syncBox]);
 
+  // An automatic transition must never stack on top of a manual gesture or a pending scroll.
+  const canAutoAdvance = () => activeRef.current && idxRef.current === index
+    && idsRef.current[index] === curId && renderIndexRef.current === index
+    && !draggingRef.current && !pinchRef.current && !scrollAnimRef.current && !pendingGoRef.current;
+
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
     const base = scrollAnimRef.current?.target ?? pendingGoRef.current?.target ?? idxRef.current;
@@ -594,6 +599,8 @@ export function useFeedViewport({
     if (fs || fullscreenRef.current || isNativePipActive() || (typeof document !== "undefined" && document.hidden)) {
       clearGoSettle();
       resolveSwipe(next);
+      setRenderIndex(next);
+      if (mode === "home" && next >= idsRef.current.length - 3) onNearEndRef.current?.();
       return;
     }
     const el = boxRef.current;
@@ -619,7 +626,7 @@ export function useFeedViewport({
     pendingGoRef.current = { target: next, id: targetId, el, height: h, targetTop, deadline: performance.now() + 900 };
     el.scrollTo({ top: targetTop, behavior: "smooth" });
     scheduleGoSettle(550);
-  }, [boxRef, fs, isDesktop, effectiveVideoIds.length, resolveSwipe, clearGoSettle, animateMobileScroll, scheduleGoSettle]);
+  }, [boxRef, fs, isDesktop, mode, effectiveVideoIds.length, resolveSwipe, clearGoSettle, animateMobileScroll, scheduleGoSettle]);
 
   const dragFeed = useCallback((dy: number) => {
     if (isDesktop || !activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
@@ -1228,6 +1235,7 @@ export function useFeedViewport({
     duo,
     orientTransition,
     onScroll,
+    canAutoAdvance,
     go,
     dragFeed,
     settleDrag,
