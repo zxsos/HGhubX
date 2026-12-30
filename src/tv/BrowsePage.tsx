@@ -4,6 +4,7 @@ import type { TagGroup, TopicCard } from "../shared/api/types";
 import { N_, tr, useLocale, type MessageKey } from "../shared/i18n";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { tvGridColumnsForAspect, useCoverAspect } from "../shared/ui/coverFit";
+import { ILayers, ITag, ITrophy } from "../shared/ui/icons";
 import { type TvContent, contentKey } from "./model";
 import { videoCard, rankCard, postCard } from "./catalogCards";
 import { qualifyVisiblePosts } from "./postEligibility";
@@ -338,6 +339,9 @@ export default memo(function BrowsePage({ onOpen, active = true }: { onOpen: (co
               aria-pressed={channel === c.id}
               onClick={() => { setChannel(c.id); setSelection(""); }}
             >
+              {c.mode === "rank" && <ITrophy />}
+              {c.mode === "topics" && <ILayers />}
+              {c.mode === "tags" && <ITag />}
               {c.builtin ? tr(c.label) : c.label}
             </button>
           ))}

@@ -7,7 +7,7 @@ import { exitApp } from "../shared/lib/appLifecycle";
 import { notifyTvPinAppExit } from "./pinLock";
 import { runBack } from "../shared/lib/back";
 import QuickLanguageBar from "../shared/ui/QuickLanguageBar";
-import { IHome, IGrid, ISearch, IStar, ISettings, ILayers, IChevronDown, Logo } from "../shared/ui/icons";
+import { IHome, IHomeF, IGrid, IGridF, ISearch, ISearchF, IStar, IStarF, ISettings, ISettingsF, ILayers, IChevronDown, Logo } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { sourceDisplayName } from "../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../shared/model/useSourceOrganization";
@@ -54,6 +54,7 @@ type Tab = "home"|"browse"|"search"|"library"|"settings";
 // A null part defers selection until the new season's actual episode list is available.
 type Route = {kind:"detail";content:TvContent}|{kind:"player";content:TvContent;part:string|null;seconds:number};
 const nav = [{id:"home",label:N_("nav.home"),Icon:IHome},{id:"browse",label:N_("tv.browse"),Icon:IGrid},{id:"search",label:N_("common.search"),Icon:ISearch},{id:"library",label:N_("tv.library"),Icon:IStar},{id:"settings",label:N_("nav.settings"),Icon:ISettings}] as const;
+const activeNavIcons = {home:IHomeF, browse:IGridF, search:ISearchF, library:IStarF, settings:ISettingsF};
 const registerOledWake = (onWake: () => boolean) => registerRemoteInterceptor(() => onWake());
 function TvSleepTimerNotice() {
   const [message, setMessage] = useState("");
@@ -462,7 +463,29 @@ export default function TvApp(){
     {!current&&<nav className="tv-sidebar"
       onFocus={event=>{event.currentTarget.dataset.expanded="true";}}
       onBlur={event=>{if(!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))delete event.currentTarget.dataset.expanded;}}
-      aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1"><div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>{enabledNav.map(({id,label,Icon})=>{const labelText=tr(label);const disabledNav=needsSource&&id!=="settings";const navClass=id==="settings"?"tv-nav-settings":undefined;return <button key={id} ref={id==="home"?navHomeRef:undefined} data-tv-focus={`nav-${id}`} data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined} disabled={disabledNav} className={navClass} aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText} title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined} aria-current={tab===id&&!disabledNav?"page":undefined} {...(id==="home"&&!disabledNav?homeLongPress.bind:{})} onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}><Icon size={26}/><span>{labelText}</span>{id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}</button>;})}</nav>}
+      aria-label={tr("app.mainNavigation")} data-tv-region="navigation" data-tv-columns="1">
+      <div className="tv-brand"><Logo size={32}/><span>HGhubX <small>TV</small></span></div>
+      {enabledNav.map(({id,label,Icon})=>{
+        const labelText=tr(label);
+        const disabledNav=needsSource&&id!=="settings";
+        const selected=tab===id&&!disabledNav;
+        const NavIcon=selected?activeNavIcons[id]:Icon;
+        return <button
+          key={id} ref={id==="home"?navHomeRef:undefined}
+          data-tv-focus={`nav-${id}`}
+          data-tv-long-press={id==="home"&&sourceSwitchAvailable&&!disabledNav?"true":undefined}
+          disabled={disabledNav} className={id==="settings"?"tv-nav-settings":undefined}
+          aria-label={id==="settings"&&hasUpdate?tr("tv.updateAvailable",labelText):labelText}
+          title={id==="home"&&sourceSwitchAvailable&&!disabledNav?tr("tv.longPressOrPressMenuTo"):undefined}
+          aria-current={selected?"page":undefined}
+          {...(id==="home"&&!disabledNav?homeLongPress.bind:{})}
+          onClick={event=>{if(disabledNav)return;if(id==="home"&&homeLongPress.consumeSuppressedClick(event))return;navigate(id);}}
+        >
+          <NavIcon size={26}/><span>{labelText}</span>
+          {id==="settings"&&hasUpdate&&<em className="tv-update-dot" aria-hidden="true"/>}
+        </button>;
+      })}
+    </nav>}
     {!current&&<div className="tv-sidebar-scrim" aria-hidden="true"/>}
     <main className={`tv-main-area${demoActive&&!current?" is-demo-active":""}`} hidden={!!current}>
       {demoActive&&!current&&tab!=="settings"&&(
