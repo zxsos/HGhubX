@@ -885,10 +885,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [strictSecurityReady, setStrictSecurityReady] = useState(false);
   const [securityPending, setSecurityPending] = useState(false);
   const [sourceState, setSourceState] = useState<SourceStateSnapshot | null | "unsupported">(null);
-  const [sessionReady, setSessionReady] = useState(true);
+  const [sessionReady, setSessionReady] = useState(false);
   const sessionReadyRef = useRef(sessionReady);
   sessionReadyRef.current = sessionReady;
   const bootInFlightRef = useRef(false);
+  const bootRequestRef = useRef(0);
   const sourceReqRef = useRef(0);
   const loadedSourceIdRef = useRef<string | null | undefined>(undefined);
   const loadedSourceRevRef = useRef<string | undefined>(undefined);
@@ -959,9 +960,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const shouldBump = pendingEpochBumpRef.current || sourceChanged;
       pendingEpochBumpRef.current = false;
       if (sourceChanged) {
+        bootRequestRef.current += 1;
+        bootInFlightRef.current = false;
         const nextReady = !nextSource?.capabilities.account;
         sessionReadyRef.current = nextReady;
         setSessionReady(nextReady);
+      } else if (!nextSource?.capabilities.account) {
+        sessionReadyRef.current = true;
+        setSessionReady(true);
       }
       accountRef.current.setGuestSource(nextSourceId);
       accountRef.current.setAccountEnabled(nextSource ? !!nextSource.capabilities.account : false);
@@ -1254,17 +1260,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [clearPersistTimer, writePersistNow]);
 
   useEffect(() => {
-    let request = 0;
+    let usedPreloaded = false;
     let active = true;
     const readBoot = () => {
-      const current = ++request;
+      const current = ++bootRequestRef.current;
       bootInFlightRef.current = true;
       const generation = accountRef.current.generation();
-      const bootReq = current === 1
-        ? (takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
+      const bootReq = !usedPreloaded
+        ? ((usedPreloaded = true), takePreloadedBoot<Awaited<ReturnType<typeof api.boot>>>() ?? api.boot())
         : api.boot();
       const finishBoot = () => {
-        if (!active || current !== request) return;
+        if (!active || current !== bootRequestRef.current) return;
         bootInFlightRef.current = false;
         sessionReadyRef.current = true;
         setSessionReady(true);
@@ -1273,7 +1279,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         while (resolveSourceReadyRef.current) {
           await sourceReadyPromiseRef.current;
         }
-        if (!active || current !== request) return;
+        if (!active || current !== bootRequestRef.current) return;
         if (accountRef.current.generation() === generation) {
           setSiteOrigin(r.base || "");
           accountRef.current.restoreSession(r.user && (r.user as User).id ? r.user as User : null, r.base || "", generation);
@@ -1300,6 +1306,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hg:proxy-changed", changed);
     return () => {
       active = false;
+      bootRequestRef.current += 1;
+      bootInFlightRef.current = false;
       readBootRef.current = () => {};
       window.removeEventListener("hg:line-changed", changed);
       window.removeEventListener("hg:proxy-changed", changed);
