@@ -190,6 +190,8 @@ type Persist = GuestData & {
   hiddenPlaybackButtons: PlaybackButton[];
   /** OLED burn-in protection: pixel shift on static UI and dimming when paused/idle. */
   oledGuard: boolean;
+  /** Last modification timestamp (ms) of LAN-synced playback preferences. */
+  playbackPrefsUpdatedAt?: number;
 };
 
 const LS = STORAGE_KEYS.app;
@@ -490,6 +492,7 @@ type Store = {
   skipOutroSecs: number; setSkipOutroSecs: (secs: number) => void;
   autoplayMode: AutoplayMode; setAutoplayMode: (mode: AutoplayMode) => void;
   hlsAdFilter: boolean; setHlsAdFilter: (on: boolean) => void;
+  playbackPrefsUpdatedAt: number; setPlaybackPrefsUpdatedAt: (ts: number) => void;
   holdSlowEnabled: boolean; setHoldSlowEnabled: (on: boolean) => void;
   hiddenPlaybackButtons: PlaybackButton[]; setHiddenPlaybackButtons: (buttons: PlaybackButton[]) => void;
   oledGuard: boolean; setOledGuard: (on: boolean) => void;
@@ -624,6 +627,7 @@ export type PreferencesState = Pick<
   | "skipOutroSecs" | "setSkipOutroSecs"
   | "autoplayMode" | "setAutoplayMode"
   | "hlsAdFilter" | "setHlsAdFilter"
+  | "playbackPrefsUpdatedAt" | "setPlaybackPrefsUpdatedAt"
   | "holdSlowEnabled" | "setHoldSlowEnabled"
   | "hiddenPlaybackButtons" | "setHiddenPlaybackButtons"
   | "oledGuard" | "setOledGuard"
@@ -1589,8 +1593,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setSwipeEp = useCallback((on: boolean) => {
     setP((s) => ({ ...s, swipeEp: on }));
   }, []);
+  const nextPlaybackPrefsTs = (prev: Persist) => Math.max(Date.now(), (prev.playbackPrefsUpdatedAt ?? 0) + 1);
   const setPreferHevc = useCallback((on: boolean) => {
-    setP((s) => ({ ...s, preferHevc: on }));
+    setP((s) => s.preferHevc === on ? s : { ...s, preferHevc: on, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setBalanceVolume = useCallback((on: boolean) => {
     setP((s) => ({ ...s, balanceVolume: on }));
@@ -1614,18 +1619,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setP((s) => ({ ...s, enhanceStrength: normalizeEnhanceStrength(strength) ?? "standard" }));
   }, []);
   const setSkipIntroSecs = useCallback((secs: number) => {
-    setP((s) => ({ ...s, skipIntroSecs: clampSkipSecs(secs) }));
+    const next = clampSkipSecs(secs);
+    setP((s) => s.skipIntroSecs === next ? s : { ...s, skipIntroSecs: next, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setSkipOutroSecs = useCallback((secs: number) => {
-    setP((s) => ({ ...s, skipOutroSecs: clampSkipSecs(secs) }));
+    const next = clampSkipSecs(secs);
+    setP((s) => s.skipOutroSecs === next ? s : { ...s, skipOutroSecs: next, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setAutoplayMode = useCallback((autoplayMode: AutoplayMode) => {
-    setP((s) => s.autoplayMode === autoplayMode ? s : { ...s, autoplayMode });
+    setP((s) => s.autoplayMode === autoplayMode ? s : { ...s, autoplayMode, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
   }, []);
   const setHlsAdFilter = useCallback((on: boolean) => {
-    setP((s) => ({ ...s, hlsAdFilter: on }));
+    setP((s) => s.hlsAdFilter === on ? s : { ...s, hlsAdFilter: on, playbackPrefsUpdatedAt: nextPlaybackPrefsTs(s) });
     // Rust 侧不持久化该开关，默认关闭；把手势之外的每次变更都同步到媒体层。
     void api.hlsAdFilterSet(on).catch(() => { /* 浏览器预览无宿主时忽略 */ });
+  }, []);
+  const setPlaybackPrefsUpdatedAt = useCallback((ts: number) => {
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    const clean = Math.floor(ts);
+    setP((s) => (s.playbackPrefsUpdatedAt ?? 0) >= clean ? s : { ...s, playbackPrefsUpdatedAt: clean });
   }, []);
   const setHoldSlowEnabled = useCallback((on: boolean) => {
     setP((s) => ({ ...s, holdSlowEnabled: on }));
@@ -1700,6 +1712,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     sourceLibraryRevision: account.sourceLibraryRevision, readSourceLibrarySnapshot: account.readSourceLibrarySnapshot, removeOtherSourceFavorite: account.removeOtherSourceFavorite,
   }), [user, setUser, setLoginOpen, logout, account]);
 
+  const playbackPrefsUpdatedAt =
+    typeof p.playbackPrefsUpdatedAt === "number" && Number.isFinite(p.playbackPrefsUpdatedAt) && p.playbackPrefsUpdatedAt > 0
+      ? Math.floor(p.playbackPrefsUpdatedAt)
+      : (p.preferHevc !== DEFAULTS.preferHevc || p.skipIntroSecs > 0 || p.skipOutroSecs > 0 || p.hlsAdFilter || p.autoplayMode === "off" ? 1 : 0);
+
   const preferencesValue = useMemo<PreferencesState>(() => ({
     theme, themePreference, setTheme,
     muteOnStartup: p.muteOnStartup, setMuteOnStartup,
@@ -1717,6 +1734,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     skipOutroSecs: p.skipOutroSecs, setSkipOutroSecs,
     autoplayMode: p.autoplayMode, setAutoplayMode,
     hlsAdFilter: p.hlsAdFilter, setHlsAdFilter,
+    playbackPrefsUpdatedAt, setPlaybackPrefsUpdatedAt,
     holdSlowEnabled: p.holdSlowEnabled, setHoldSlowEnabled,
     hiddenPlaybackButtons: p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     oledGuard: p.oledGuard, setOledGuard,
@@ -1746,6 +1764,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     p.skipOutroSecs, setSkipOutroSecs,
     p.autoplayMode, setAutoplayMode,
     p.hlsAdFilter, setHlsAdFilter,
+    playbackPrefsUpdatedAt, setPlaybackPrefsUpdatedAt,
     p.holdSlowEnabled, setHoldSlowEnabled,
     p.hiddenPlaybackButtons, setHiddenPlaybackButtons,
     p.oledGuard, setOledGuard,

@@ -2454,6 +2454,8 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     setHlsAdFilter,
     autoplayMode,
     setAutoplayMode,
+    playbackPrefsUpdatedAt,
+    setPlaybackPrefsUpdatedAt,
   } = usePreferences();
   const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
@@ -2469,6 +2471,8 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     skipOutroSecs,
     hlsAdFilter,
     autoplayMode,
+    playbackPrefsUpdatedAt,
+    setPlaybackPrefsUpdatedAt,
     contentPrefs,
     mergePeerLibraries,
     exportSourceLibraries,
@@ -2490,6 +2494,8 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     skipOutroSecs,
     hlsAdFilter,
     autoplayMode,
+    playbackPrefsUpdatedAt,
+    setPlaybackPrefsUpdatedAt,
     contentPrefs,
     mergePeerLibraries,
     exportSourceLibraries,
@@ -2522,10 +2528,11 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     let networkProxy: LanSyncPayload["networkProxy"];
     try {
       const px = await api.proxyState();
+      const updatedAt = typeof px.updated_at === "number" && px.updated_at > 0 ? px.updated_at : undefined;
       if (px.mode === "custom" && px.url?.trim()) {
-        networkProxy = { mode: "custom", url: px.url.trim() };
+        networkProxy = { mode: "custom", url: px.url.trim(), ...(updatedAt ? { updatedAt } : {}) };
       } else if (px.mode === "system" || px.mode === "off") {
-        networkProxy = { mode: px.mode };
+        networkProxy = { mode: px.mode, ...(updatedAt ? { updatedAt } : {}) };
       }
     } catch { /* optional */ }
     const [{ exportSourceOrganizationMap }, { exportDanmakuConfigForLan }] = await Promise.all([
@@ -2540,6 +2547,7 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
       },
       sourceOrg: exportSourceOrganizationMap(ids),
       playbackPrefs: {
+        ...(ctx.playbackPrefsUpdatedAt > 0 ? { updatedAt: ctx.playbackPrefsUpdatedAt } : {}),
         preferHevc: ctx.preferHevc,
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
@@ -2739,6 +2747,9 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
           installedSourceIds: installedIds,
           activeSourceId: ctx.activeSource?.id ?? null,
           accountScope: ctx.accountScope,
+          role: "responder",
+          playbackPrefsUpdatedAt: ctx.playbackPrefsUpdatedAt,
+          setPlaybackPrefsUpdatedAt: ctx.setPlaybackPrefsUpdatedAt,
           mergePeerLibraries: ctx.mergePeerLibraries,
           setPreferHevc: ctx.setPreferHevc,
           setSkipIntroSecs: ctx.setSkipIntroSecs,
