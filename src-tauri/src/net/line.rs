@@ -112,9 +112,6 @@ pub fn bind_base(dir: &std::path::Path) {
 /// 切换线路并落盘，返回规整后的地址。
 pub fn set_base(url: &str) -> Result<String, String> { apply_base(url, false, None) }
 
-/// An explicit custom selection, separate from published/automatic candidates.
-pub fn set_custom_base(url: &str) -> Result<String, String> { apply_base(url, true, None) }
-
 /// 绑定预期视频源与代次的切线写入：在持 `BASE.write()` 期间复核活动源未切换，防止跨源覆写。
 pub fn set_base_for_source(url: &str, expected_source_id: &str, expected_epoch: u64) -> Result<String, String> {
     apply_base(url, false, Some((expected_source_id, expected_epoch)))
