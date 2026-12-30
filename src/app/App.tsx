@@ -2079,7 +2079,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
-  const mainRootTabs = useMemo(() => availableTabs.filter((item) => item !== "search"), [availableTabs]);
+  const mainRootTabs = useMemo<Tab[]>(() => availableTabs.filter((item) => item !== "search"), [availableTabs]);
   const mobileSearchDockHosted = !duoSideNav && availableTabs.includes("search") && mainRootTabs.length > 0;
   useLayoutEffect(() => {
     setMobileSearchDockHosted(mobileSearchDockHosted);
