@@ -263,10 +263,11 @@ function sameTabList(a: readonly Tab[], b: readonly Tab[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
+const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", returnTab, onOpenSourceSwitcher }: {
   swipe: TabSwipeBridge;
   homeIdle?: HomeNavIdle | null;
   duoEdge?: DuoBarEdge;
+  returnTab?: Tab;
   onOpenSourceSwitcher?: () => void;
 }) {
   const updateDescription = useId();
@@ -288,9 +289,13 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
   const items = (duoSearchItem || splitSearchItem) ? mainItems : allAvailable;
   const tabKeys = items.map(item => item.key);
   const lastMainTabRef = useRef<Tab>(
-    tab !== "search" && items.some(item => item.key === tab) ? tab : (items[0]?.key ?? "home"),
+    returnTab && items.some(item => item.key === returnTab)
+      ? returnTab
+      : tab !== "search" && items.some(item => item.key === tab) ? tab : (items[0]?.key ?? "home"),
   );
-  if (tab !== "search" && items.some(item => item.key === tab)) {
+  if (returnTab && items.some(item => item.key === returnTab)) {
+    lastMainTabRef.current = returnTab;
+  } else if (tab !== "search" && items.some(item => item.key === tab)) {
     lastMainTabRef.current = tab;
   }
   const returnTabItem = items.find(item => item.key === lastMainTabRef.current) ?? items[0];
@@ -302,11 +307,6 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpe
   const navRef = useRef<HTMLElement>(null);
   const searchShellRef = useRef<HTMLDivElement>(null);
   const prevSearchMorphRef = useRef(searchMorph);
-
-  useEffect(() => {
-    setMobileSearchDockHosted(splitSearch);
-    return () => setMobileSearchDockHosted(false);
-  }, [splitSearch]);
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -1749,7 +1749,18 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       prewarmTimersRef.current.delete(tab);
     }
     if (covered) {
-      for (const timer of prewarmTimersRef.current.values()) window.clearTimeout(timer);
+      for (const [key, timer] of prewarmTimersRef.current.entries()) {
+        window.clearTimeout(timer);
+        if (key !== tab && !warmTabsRef.current.has(key)) {
+          const node = panes[key];
+          if (node && node.classList.contains("ios-tab-pane-warm")) {
+            node.classList.remove("ios-tab-pane-warm", "bg-black", "bg-bg", "overflow-hidden");
+            node.classList.add("ios-tab-pane-hidden");
+            node.inert = true;
+            hibernatedTabsRef.current.add(key);
+          }
+        }
+      }
       prewarmTimersRef.current.clear();
     }
     for (const key of ["home", "search", "category", "profile"] as const) {
@@ -1762,10 +1773,17 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       }
     }
     const returnedFromCover = wasCoveredRef.current && !covered;
-    if (!covered && tab !== "home") {
-      const wasHibernated = hibernatedTabsRef.current.delete(tab);
-      if (wasHibernated || returnedFromCover) {
-        restoreSavedScrollOffsets(tab);
+    if (!covered) {
+      if (tab !== "home") {
+        const wasHibernated = hibernatedTabsRef.current.delete(tab);
+        if (wasHibernated || returnedFromCover) {
+          restoreSavedScrollOffsets(tab);
+        }
+      }
+      for (const key of inSwipe) {
+        if (key !== "home" && key !== tab && hibernatedTabsRef.current.delete(key)) {
+          restoreSavedScrollOffsets(key);
+        }
       }
     }
   }, [tab, covered, pageActive, sourceScope, swiping, swipeVisual.visibleTabs, restoreSavedScrollOffsets]);
@@ -2061,6 +2079,21 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
+  const mainRootTabs = useMemo(() => availableTabs.filter((item) => item !== "search"), [availableTabs]);
+  const mobileSearchDockHosted = !duoSideNav && availableTabs.includes("search") && mainRootTabs.length > 0;
+  useLayoutEffect(() => {
+    setMobileSearchDockHosted(mobileSearchDockHosted);
+    return () => setMobileSearchDockHosted(false);
+  }, [mobileSearchDockHosted]);
+  const lastMainTabRef = useRef<Tab>(
+    tab !== "search" && mainRootTabs.includes(tab) ? tab : (mainRootTabs[0] ?? "home"),
+  );
+  if (tab !== "search" && mainRootTabs.includes(tab)) {
+    lastMainTabRef.current = tab;
+  }
+  const returnTab = mainRootTabs.includes(lastMainTabRef.current)
+    ? lastMainTabRef.current
+    : (mainRootTabs[0] ?? "home");
   const hideSeatedTabBar = (duo.pose === "inner-seated" || duo.splitMode === "seated") && tab === "home" && homeSeatedMounted;
   const showTabBar = !fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar;
   const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar ? 0 : (shortLandscape ? 56 : 78);
@@ -2103,7 +2136,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             overlayOpen={loginOpen || sourceOverlayOpen} fs={fs} />
 
           {showTabBar &&
-            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
+            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} returnTab={returnTab} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
         </div>
       </div>
     </div>
