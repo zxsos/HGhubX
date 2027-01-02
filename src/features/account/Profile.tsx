@@ -2087,7 +2087,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   const segmentedTabs = (
     <SegmentedControl
-      className={`${compactDesktop ? "" : "mt-2.5"} ${!isMobile ? "is-compact" : ""} shrink-0`.trim()}
+      className={`ios-profile-segmented ${!isMobile ? "is-compact" : ""} shrink-0`.trim()}
       aria-label={tr("account.myLibrary")}
       activeIndex={tabIndex}
     >
@@ -2462,7 +2462,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
         {/* 我的内容 */}
         {compactDesktop ? (
-          <div className={`${user || continueWatching ? "mt-3" : "mt-1"} shrink-0 flex flex-wrap items-center gap-2.5`}>
+          <div className={`ios-profile-desktop-toolbar ${user || continueWatching ? "mt-3.5" : "mt-1"} shrink-0 flex flex-wrap items-center gap-2`}>
             {segmentedTabs}
             {tab === "fav" && !favoriteStateUnknown && showFavKindBar && favKindPills}
             {favSourceSelect}
@@ -2496,18 +2496,19 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         ) : (
           <>
-            {segmentedTabs}
-
-            {tab === "fav" && !favoriteStateUnknown && (showFavKindBar || !isMobile) && (
-              <div className="mt-2 shrink-0 flex items-center justify-between gap-2">
-                {showFavKindBar ? favKindPills : <div />}
-                <div className="flex items-center justify-end gap-1.5 shrink-0">
-                  {showFavKindBar && filterControl}
-                  {desktopRefreshButton}
-                  {showFavKindBar && hasActiveFavItems && manageButton}
+            <div className="ios-profile-library-bar">
+              {segmentedTabs}
+              {tab === "fav" && !favoriteStateUnknown && (showFavKindBar || !isMobile) && (
+                <div className="ios-profile-library-subbar">
+                  {showFavKindBar ? favKindPills : <div />}
+                  <div className="flex items-center justify-end gap-1.5 shrink-0">
+                    {showFavKindBar && filterControl}
+                    {desktopRefreshButton}
+                    {showFavKindBar && hasActiveFavItems && manageButton}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
             {tab === "fav" && !favoriteStateUnknown && (hasActiveFavItems || favSourceSelect) && (
               <div className="mt-2 shrink-0 flex flex-wrap items-center gap-2">
                 {favSourceSelect}

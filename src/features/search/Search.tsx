@@ -747,7 +747,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const minimalDockedQueryHeading = dockHosted && querying && scopeOptions.length <= 1;
 
   return (
-    <div className="ios-page absolute inset-0 bg-bg flex flex-col">
+    <div className="ios-page is-search-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""} ${minimalDockedQueryHeading ? "is-dock-query-minimal" : ""}`}>
         {!(isMobile && querying) && (
           <div className="flex items-center justify-between gap-3">
@@ -854,17 +854,17 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         )}
       </div>
 
-      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={handleSearchScroll} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
+      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={handleSearchScroll} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-28" : "pb-8"}`}>
         {!querying ? (
           <div className="ios-search-discovery">
             {searchHist.length > 0 && (
-              <Surface className="ios-search-card-history rounded-(--r-md) bg-s2 p-3.5 a-rise">
+              <Surface className="ios-search-card-history rounded-(--r-md) bg-s1 p-4 a-rise">
                 <SearchHistory items={searchHist} onPick={(h) => { setQ(h); submit(h); }} onRemove={removeSearch} onClear={clearSearchHist} />
               </Surface>
             )}
 
             {capabilities.catalog.rankings && (
-              <Surface role="region" aria-label={tr("search.trendingSearches")} className="ios-search-card-hot rounded-(--r-md) bg-s2 p-3.5 a-rise">
+              <Surface role="region" aria-label={tr("search.trendingSearches")} className="ios-search-card-hot rounded-(--r-md) bg-s1 p-4 a-rise">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90 shrink-0"><IFireF size={15} className="text-primary" />{tr("search.trendingSearches")}</h2>
@@ -873,7 +873,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                     )}
                   </div>
                   <Button onClick={() => void refreshHot()} disabled={hotLoading} aria-label={tr("search.refreshTrendingSearches")}
-                    className="-mr-2 px-2 inline-flex items-center justify-end gap-1 text-[12px] text-mut pressable">
+                    className="-mr-2 px-2 inline-flex items-center justify-end gap-1 text-[12px] text-mut hover:text-on pressable">
                     {hotLoading ? <Loader className="w-3 h-3" /> : <IRefresh size={12} />}{hotLoading ? tr("search.refreshing") : tr("common.refresh")}
                   </Button>
                 </div>
@@ -1150,8 +1150,8 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
         <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
           <div className="flex items-center justify-between gap-3">
             <h1 className="ios-page-title text-on">{tr("app.rankings")}</h1>
-            <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={refresh} className="ios-nav-btn">
-              {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={18} />}
+            <Button aria-label={tr("search.refreshRankings")} disabled={loading} onClick={refresh} className="ios-icon-button ios-rank-refresh">
+              {loading ? <Loader label={tr("search.updatingRankings")} className="w-4 h-4" /> : <IRefresh size={17} />}
             </Button>
           </div>
           <SegmentedControl className={`mt-3.5 ${!isMobile ? "is-compact" : ""}`.trim()} aria-label={tr("search.rankingType")} activeIndex={tabIndex}>
