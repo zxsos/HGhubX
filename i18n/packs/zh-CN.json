@@ -1309,6 +1309,8 @@
     "feed.verticalSwipeForEpisodesOff": "上下划切集已关闭",
     "feed.verticalSwipeForEpisodesOn": "上下划切集已开启",
     "feed.videoDetails": "视频详情",
+    "feed.videoRequiresSignIn": "需要登录后播放",
+    "feed.videoRequiresUnlock": "需要登录或解锁",
     "feed.videoTemporarilyUnavailable": "视频暂时无法加载",
     "feed.viewArticleDetails": "查看图文详情",
     "feed.viewDetails": "查看详情：{0}",

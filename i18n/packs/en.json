@@ -1309,6 +1309,8 @@
     "feed.verticalSwipeForEpisodesOff": "Vertical swipe for episodes off",
     "feed.verticalSwipeForEpisodesOn": "Vertical swipe for episodes on",
     "feed.videoDetails": "Video Details",
+    "feed.videoRequiresSignIn": "Sign in to play",
+    "feed.videoRequiresUnlock": "Sign-in or unlock required",
     "feed.videoTemporarilyUnavailable": "Video temporarily unavailable",
     "feed.viewArticleDetails": "View Article Details",
     "feed.viewDetails": "View details: {0}",
