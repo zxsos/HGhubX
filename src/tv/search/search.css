@@ -82,8 +82,8 @@
 }
 .tv-search-query-wrap:focus-within {
   border-color: var(--tv-accent);
-  background: #131922;
-  box-shadow: 0 0 0 .14rem rgba(96, 205, 255, .36);
+  background: #151923;
+  box-shadow: 0 0 0 .14rem rgba(255, 110, 102, .36);
 }
 .tv-search-query-wrap svg {
   flex: none;

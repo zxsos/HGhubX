@@ -767,23 +767,23 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
    Android TV 10-foot adaptation (harmonizes with src/tv/tv.css rem scale)
    ============================================================================ */
 .qlb-root.is-tv {
-  --qlb-bg: var(--tv-elevated, #1d2127);
+  --qlb-bg: var(--tv-elevated, #1e2432);
   --qlb-border: var(--tv-border, rgba(255, 255, 255, 0.14));
   --qlb-text: var(--tv-text, #f2f4f6);
   --qlb-mut: #c7cfd8;
   --qlb-dim: var(--tv-muted, #9aa3ad);
-  --qlb-accent: var(--tv-accent, #60cdff);
+  --qlb-accent: var(--tv-accent, #ff6e66);
   --qlb-hover: rgba(255, 255, 255, 0.1);
-  --qlb-tint: rgba(96, 205, 255, 0.16);
-  --qlb-s2: var(--tv-surface-solid, #171a1f);
+  --qlb-tint: rgba(255, 110, 102, 0.18);
+  --qlb-s2: var(--tv-surface-solid, #151923);
   --qlb-s3: rgba(255, 255, 255, 0.1);
   --qlb-s4: rgba(255, 255, 255, 0.25);
   --qlb-ok-fg: #7ee2b8;
   --qlb-ok-bg: rgba(126, 226, 184, 0.16);
   --qlb-warn-fg: #ffd27a;
   --qlb-warn-bg: rgba(255, 210, 122, 0.16);
-  --qlb-rec-fg: #dff4ff;
-  --qlb-rec-bg: rgba(96, 205, 255, 0.18);
+  --qlb-rec-fg: #ffd9d6;
+  --qlb-rec-bg: rgba(255, 110, 102, 0.18);
   --qlb-err-fg: #ff9b9b;
   --qlb-err-bg: rgba(248, 113, 113, 0.18);
   --qlb-dock-shadow: 0 0.5rem 1.4rem rgba(0, 0, 0, 0.5);
@@ -821,7 +821,7 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 .qlb-root.is-tv .qlb-pill-group {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  background: var(--tv-elevated, #1d2127);
+  background: var(--tv-elevated, #1e2432);
   gap: 0.35rem;
   padding: 0.22rem;
   transition: border-color 140ms ease;
@@ -893,8 +893,8 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 }
 
 .qlb-root.is-tv .qlb-item.is-selected {
-  background: rgba(96, 205, 255, 0.16);
-  border-color: rgba(96, 205, 255, 0.52);
+  background: rgba(255, 110, 102, 0.18);
+  border-color: rgba(255, 110, 102, 0.52);
 }
 
 .qlb-root.is-tv .qlb-index {
@@ -905,9 +905,9 @@ html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
 }
 
 .qlb-root.is-tv .qlb-item.is-selected .qlb-index {
-  border-color: rgba(96, 205, 255, 0.52);
-  background: rgba(96, 205, 255, 0.2);
-  color: var(--tv-accent-fg, #dff4ff);
+  border-color: rgba(255, 110, 102, 0.52);
+  background: rgba(255, 110, 102, 0.2);
+  color: var(--tv-accent-fg, #ffd9d6);
 }
 
 .qlb-root.is-tv .qlb-item-name {

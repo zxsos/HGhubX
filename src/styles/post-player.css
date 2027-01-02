@@ -42,6 +42,17 @@
 }
 .post-player-actions>.player-fit-btn { flex-basis:52px; }
 .post-player-actions>.ios-button:focus-visible { outline:2px solid #fff; outline-offset:-2px; }
+.post-player .mobile-speed-hud {
+  top:10px; left:10px; right:10px;
+}
+.post-player[data-fullscreen=true] .mobile-speed-hud {
+  top:max(16px,calc(var(--sat,0px) + 12px));
+  left:calc(12px + var(--sal,0px));
+  right:calc(12px + var(--sar,0px));
+}
+.post-player .mobile-gesture-cue {
+  top:44%;
+}
 /* Touch devices have no hover; only fine-pointer desktops fade the controls. */
 @media (hover:hover) and (pointer:fine) {
   .post-player[data-playing=true]:not([data-scrubbing=true]):not(:hover):not(:focus-within) .player-inline-controls { opacity:0; pointer-events:none; }

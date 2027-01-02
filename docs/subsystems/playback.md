@@ -24,7 +24,7 @@
 - Feed 播放内核：[`src/features/playback/VideoSurface.tsx`](../../src/features/playback/VideoSurface.tsx)
   的 `VideoSurface`、`VideoHandle.seek`、`reportSize`、`handleVideoError`（桌面 Feed 开启 `reportPortraitDock` 上报当前活跃视频的实测 `videoWidth`/`videoHeight` 至 [`src/shared/model/portraitDock.ts`](../../src/shared/model/portraitDock.ts)），以及动态画质策略模块 [`src/features/playback/qualityPolicy.ts`](../../src/features/playback/qualityPolicy.ts)（`resolveQualityPlan`、`resolvePreferredStreamUrl`、`pickFallbackQuality`、`formatQualitySwitchedMessage`）。
 - 内嵌播放器：[`src/features/playback/Player.tsx`](../../src/features/playback/Player.tsx)
-  的 `Player`，以及 `PlayerControls.tsx`、`PlaybackLock.tsx`、`PlaybackProgress.tsx`、`BufferingIndicator.tsx`（仅在缓冲态按 500ms 采样 `media_rx_bytes` 展示实时网速，持续 0 速 2.5s 后置琥珀色提示停滞，TV 端 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 复用 `useMediaSpeed`/`formatNetSpeed`）。
+  的 `Player`、移动端触屏手势 [`usePlayerGestures.ts`](../../src/features/playback/usePlayerGestures.ts)（复用 `mobileHold.ts`、`scrubPreviewStore.tsx` 与 `MobileGestureFeedback.tsx`：横拖实时预览底栏进度并松手提交、280ms 长按临时倍速与左右滑换档/上滑锁定/点胶囊解锁、双击左右 ±10 秒与中间暂停/播放、单击显隐控制条，竖向拖动经 `touch-action: pan-y` 与纵轴优先直接透传正文滚动，不影响桌面端、主 `Feed` 与多段视频切段），以及 `PlayerControls.tsx`、`PlaybackLock.tsx`、`PlaybackProgress.tsx`、`BufferingIndicator.tsx`（仅在缓冲态按 500ms 采样 `media_rx_bytes` 展示实时网速，持续 0 速 2.5s 后置琥珀色提示停滞，TV 端 [`src/tv/PlayerPage.tsx`](../../src/tv/PlayerPage.tsx) 复用 `useMediaSpeed`/`formatNetSpeed`）。
 - 恢复与时钟：[`hlsRecovery.ts`](../../src/features/playback/hlsRecovery.ts) 的
   `createHlsRecovery`；[`playbackClock.ts`](../../src/features/playback/playbackClock.ts)
   的 `createPlaybackClock`；[`usePlaybackActivity.ts`](../../src/features/playback/usePlaybackActivity.ts)、
