@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { api, isMobile } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import type { DanmakuServer } from "../../shared/api/types";
@@ -9,6 +9,7 @@ import { IChevronDown, IChevronUp, IChevR, IClose, IDanmaku, IPlus, IRefresh, IS
 import { ConfirmDialog, DialogHeader, Modal, Sheet, Toggle } from "../../shared/ui/ui";
 import {
   addDanmakuServer,
+  DEFAULT_DANMAKU_CONFIG,
   moveDanmakuServer,
   removeDanmakuServer,
   updateDanmakuConfig,
@@ -187,6 +188,10 @@ function ServerEditorDialog({
 export function DanmakuStyleControls() {
   const cfg = useDanmakuConfig();
   const [kwInput, setKwInput] = useState("");
+  const [draggingKey, setDraggingKey] = useState<"opacity" | "fontSize" | null>(null);
+  const opacityPct = Math.round(cfg.opacity * 100);
+  const resetOpacity = () => updateDanmakuConfig({ opacity: DEFAULT_DANMAKU_CONFIG.opacity });
+  const resetFontSize = () => updateDanmakuConfig({ fontSize: DEFAULT_DANMAKU_CONFIG.fontSize });
 
   const addKeyword = () => {
     const val = kwInput.trim();
@@ -202,33 +207,59 @@ export function DanmakuStyleControls() {
       <div className="hg-dm-field">
         <div className="flex items-center justify-between text-[13px]">
           <span className="text-on">{tr("danmaku.opacity")}</span>
-          <span className="text-mut tabular-nums">{Math.round(cfg.opacity * 100)}%</span>
+          <span
+            className="ios-settings-range-value"
+            data-dragging={draggingKey === "opacity" ? "true" : undefined}
+            onDoubleClick={resetOpacity}
+          >
+            {opacityPct}%
+          </span>
         </div>
-        <input
+        <Input
           type="range"
-          className="hg-dm-range"
+          className="ios-settings-range"
           min={20}
           max={100}
           step={2}
           aria-label={tr("danmaku.opacity")}
-          value={Math.round(cfg.opacity * 100)}
+          aria-valuetext={`${opacityPct}%`}
+          value={opacityPct}
+          onPointerDown={() => setDraggingKey("opacity")}
+          onPointerUp={() => setDraggingKey(null)}
+          onPointerCancel={() => setDraggingKey(null)}
+          onBlur={() => setDraggingKey(null)}
+          onDoubleClick={resetOpacity}
           onChange={(e) => updateDanmakuConfig({ opacity: Number(e.target.value) / 100 })}
+          style={{ "--settings-range-fill": `${((opacityPct - 20) * 100) / 80}%` } as CSSProperties}
         />
       </div>
       <div className="hg-dm-field">
         <div className="flex items-center justify-between text-[13px]">
           <span className="text-on">{tr("danmaku.fontSize")}</span>
-          <span className="text-mut tabular-nums">{cfg.fontSize}px</span>
+          <span
+            className="ios-settings-range-value"
+            data-dragging={draggingKey === "fontSize" ? "true" : undefined}
+            onDoubleClick={resetFontSize}
+          >
+            {cfg.fontSize}px
+          </span>
         </div>
-        <input
+        <Input
           type="range"
-          className="hg-dm-range"
+          className="ios-settings-range"
           min={14}
           max={32}
           step={1}
           aria-label={tr("danmaku.fontSize")}
+          aria-valuetext={`${cfg.fontSize}px`}
           value={cfg.fontSize}
+          onPointerDown={() => setDraggingKey("fontSize")}
+          onPointerUp={() => setDraggingKey(null)}
+          onPointerCancel={() => setDraggingKey(null)}
+          onBlur={() => setDraggingKey(null)}
+          onDoubleClick={resetFontSize}
           onChange={(e) => updateDanmakuConfig({ fontSize: Number(e.target.value) })}
+          style={{ "--settings-range-fill": `${((cfg.fontSize - 14) * 100) / 18}%` } as CSSProperties}
         />
       </div>
       <div className="hg-dm-field">

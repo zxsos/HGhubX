@@ -8,13 +8,6 @@
   z-index: 4;
 }
 
-.hg-dm-range {
-  width: 100%;
-  min-height: 28px;
-  accent-color: var(--p-accent, var(--p-primary, #e25372));
-  cursor: pointer;
-}
-
 .hg-dm-chip {
   display: inline-flex;
   align-items: center;
