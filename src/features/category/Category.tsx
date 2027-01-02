@@ -685,7 +685,7 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
         )}
 
         {hasShortcuts && (
-          <CollectionLinks className="ios-category-links mb-6" data-count={shortcutCount}>
+          <CollectionLinks className="ios-category-links mb-6" data-count={shortcutCount} data-tab-swipe-ignore="">
             {mergedEntries.inlineCategories.map((entry, idx) => {
               const fallbackIcon = entry.fromRuntime ? IFilm : idx === 0 ? IClock : IStar;
               const EntryIcon = resolveCatalogIcon(entry.icon, fallbackIcon);

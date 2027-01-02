@@ -4,7 +4,7 @@ import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { tr } from "../../shared/i18n";
 import { Button } from "../../shared/ui/ios/controls";
 import { Img } from "../../shared/ui/ui";
-import { IChevL, IChevR, IStarF } from "../../shared/ui/icons";
+import { IChevL, IChevR, IPlayF, IStarF } from "../../shared/ui/icons";
 import { MAX_HERO_SLIDES, MIN_HERO_SLIDES, type CategoryHeroSlide } from "./categoryOverview";
 
 const SWIPE_LOCK_PX = 8;
@@ -211,6 +211,8 @@ export const CategoryHeroCarousel = memo(function CategoryHeroCarousel({
     }
   };
 
+  const heroTone = safeIndex % 5;
+
   return (
     <div
       className="category-hero a-rise"
@@ -218,6 +220,7 @@ export const CategoryHeroCarousel = memo(function CategoryHeroCarousel({
       aria-roledescription="carousel"
       aria-label={tr("category.discover")}
       data-category-hero=""
+      data-hero-tone={heroTone}
       data-tab-swipe-ignore=""
       onKeyDown={onHeroKeyDown}
     >
@@ -324,6 +327,16 @@ export const CategoryHeroCarousel = memo(function CategoryHeroCarousel({
         {summary && summary !== activeItem.title.trim() && (
           <p className="category-hero-summary">{summary}</p>
         )}
+        <div className="category-hero-actions">
+          <Button
+            type="button"
+            onClick={() => onOpenSlide(activeSlide)}
+            className="category-hero-cta pressable"
+          >
+            <IPlayF size={13} aria-hidden="true" />
+            <span>{tr("category.playNow")}</span>
+          </Button>
+        </div>
         {count > 1 && (
           <div className="category-hero-dots" role="group" aria-label={tr("category.discover")}>
             {visibleSlides.map((slide, i) => (
