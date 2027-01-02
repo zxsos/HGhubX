@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, ty
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
-import { IChevronDown, IChevronUp, IGripVertical } from "../../shared/ui/icons";
+import { IChevronDown, IChevronUp, IGripVertical, IPlus, ISort } from "../../shared/ui/icons";
 import { Button, Input, SegmentedControl, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { SourceGroupPicker, EMPTY_GROUP_SELECTION, applyGroupSelection, type GroupSelection, type GroupMode } from "./SourceGroupPicker";
 import {
@@ -138,14 +138,18 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
   const nameId = useId();
   const [edit, setEdit] = useState<{ id: string | null; name: string } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [sorting, setSorting] = useState(false);
   const [error, setError] = useState("");
   const [dragVisual, setDragVisual] = useState<DragVisual | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const handleRefs = useRef(new Map<string, HTMLButtonElement>());
+  const upBtnRefs = useRef(new Map<string, HTMLButtonElement>());
+  const downBtnRefs = useRef(new Map<string, HTMLButtonElement>());
   const dragRef = useRef<DragSession | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const deleting = organization.groups.find(group => group.id === deleteId);
   const canReorder = organization.groups.length > 1;
+  const isSorting = sorting && canReorder;
   const groupSignature = organization.groups.map(group => group.id).join("\0");
 
   const stopAutoScroll = useCallback(() => {
@@ -171,12 +175,33 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
 
   useEffect(() => {
     clearDrag();
-  }, [groupSignature, edit, deleteId, clearDrag]);
+  }, [groupSignature, edit, deleteId, isSorting, clearDrag]);
+
+  useEffect(() => {
+    if (!canReorder) setSorting(false);
+  }, [canReorder]);
 
   useEffect(() => () => {
     stopAutoScroll();
     dragRef.current = null;
   }, [stopAutoScroll]);
+
+  useEffect(() => {
+    if (!dragVisual) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      clearDrag();
+    };
+    const onBlur = () => { clearDrag(); };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [dragVisual, clearDrag]);
 
   const syncDragPosition = useCallback((session: DragSession, clientY: number) => {
     session.lastClientY = clientY;
@@ -242,28 +267,41 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
     autoScrollRafRef.current = window.requestAnimationFrame(step);
   }, [syncDragPosition]);
 
-  const handleMoveButton = (id: string, delta: -1 | 1) => {
+  const handleMove = (id: string, index: number, delta: -1 | 1, focusTarget: "handle" | "button" | "none") => {
+    const nextIndex = index + delta;
+    const lastIndex = organization.groups.length - 1;
+    if (nextIndex < 0 || nextIndex > lastIndex) return;
     clearDrag();
     const result = commit(state => moveSourceGroup(state, id, delta));
     setError(result);
+    if (result) return;
+    window.requestAnimationFrame(() => {
+      rowRefs.current.get(id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (focusTarget === "handle") {
+        handleRefs.current.get(id)?.focus({ preventScroll: true });
+      } else if (focusTarget === "button") {
+        const hitBoundary = (delta === -1 && nextIndex === 0) || (delta === 1 && nextIndex === lastIndex);
+        const preferred = hitBoundary
+          ? (delta === -1 ? downBtnRefs.current.get(id) : upBtnRefs.current.get(id))
+          : (delta === -1 ? upBtnRefs.current.get(id) : downBtnRefs.current.get(id));
+        (preferred ?? handleRefs.current.get(id))?.focus({ preventScroll: true });
+      }
+    });
   };
 
   const handleHandleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, id: string, index: number) => {
-    if (!canReorder) return;
+    if (!isSorting) return;
     let delta: -1 | 1 | 0 = 0;
     if (event.key === "ArrowUp" && index > 0) delta = -1;
     else if (event.key === "ArrowDown" && index < organization.groups.length - 1) delta = 1;
     if (!delta) return;
     event.preventDefault();
     triggerHaptic("tick");
-    handleMoveButton(id, delta);
-    window.requestAnimationFrame(() => {
-      handleRefs.current.get(id)?.focus();
-    });
+    handleMove(id, index, delta, "handle");
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>, id: string, index: number) => {
-    if (!canReorder || !event.isPrimary) return;
+    if (!isSorting || !event.isPrimary) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const metrics: RowMetric[] = [];
     for (const group of organization.groups) {
@@ -372,8 +410,32 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
         </Surface>
       ) : (
         <>
-          <Button variant="secondary" className={BUTTON} onClick={() => { setEdit({ id: null, name: "" }); setError(""); }}>{tr("settings.newGroup")}</Button>
-          <div className="space-y-3" data-group-reordering={dragVisual ? "true" : undefined}>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <Button
+              variant="secondary"
+              className={BUTTON}
+              onClick={() => { setSorting(false); setEdit({ id: null, name: "" }); setError(""); }}
+            >
+              <IPlus size={15} />
+              <span>{tr("settings.newGroup")}</span>
+            </Button>
+            {canReorder && (
+              <Button
+                variant={isSorting ? "primary" : "secondary"}
+                className={isSorting ? `${BUTTON} px-5` : BUTTON}
+                aria-pressed={isSorting}
+                onClick={() => { setSorting(prev => !prev); setError(""); }}
+              >
+                {!isSorting && <ISort size={15} />}
+                <span>{isSorting ? tr("common.done") : tr("shared.sort")}</span>
+              </Button>
+            )}
+          </div>
+          <div
+            className="space-y-2.5"
+            data-group-reordering={dragVisual ? "true" : undefined}
+            data-overlay-popup={dragVisual ? "true" : undefined}
+          >
             {organization.groups.map((group, index) => {
               const isDragging = dragVisual?.id === group.id;
               let shiftY = 0;
@@ -385,7 +447,7 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
                 }
               }
               const rowStyle: CSSProperties | undefined = isDragging
-                ? { transform: `translate3d(0, ${dragVisual.offsetY}px, 0)` }
+                ? { transform: `translate3d(0, ${dragVisual.offsetY}px, 0) scale(var(--drag-scale, 1.015))` }
                 : dragVisual
                   ? { transform: `translate3d(0, ${shiftY}px, 0)` }
                   : undefined;
@@ -397,70 +459,90 @@ export function SourceGroupsPanel({ organization, commit }: { organization: Sour
                     else rowRefs.current.delete(group.id);
                   }}
                   style={rowStyle}
+                  data-sort-mode={isSorting ? "true" : undefined}
                   data-dragging={isDragging ? "true" : undefined}
                   data-drag-sibling={dragVisual && !isDragging ? "true" : undefined}
-                  className="source-group-row rounded-(--r-md) bg-s2 flex items-center flex-wrap gap-2 p-2.5"
+                  className="source-group-row"
                 >
-                  <div className="flex items-center gap-1.5 flex-1 min-w-[140px]">
-                    {canReorder && (
-                      <Button
-                        ref={el => {
-                          if (el) handleRefs.current.set(group.id, el);
-                          else handleRefs.current.delete(group.id);
-                        }}
-                        type="button"
-                        variant="ghost"
-                        className="source-group-handle"
-                        data-no-edge-back=""
-                        data-tab-swipe-ignore="true"
-                        data-no-haptic=""
-                        aria-label={tr("settings.dragGroupHandle", group.name)}
-                        title={tr("settings.dragGroupHandle", group.name)}
-                        onKeyDown={event => handleHandleKeyDown(event, group.id, index)}
-                        onPointerDown={event => handlePointerDown(event, group.id, index)}
-                        onPointerMove={handlePointerMove}
-                        onPointerUp={handlePointerUp}
-                        onPointerCancel={handlePointerCancel}
-                        onLostPointerCapture={handlePointerCancel}
-                      >
-                        <IGripVertical size={16} />
-                      </Button>
-                    )}
-                    <span className="flex-1 min-w-0 break-words px-1 text-[14px] text-on">{group.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    {canReorder && (
+                  {isSorting && (
+                    <Button
+                      ref={el => {
+                        if (el) handleRefs.current.set(group.id, el);
+                        else handleRefs.current.delete(group.id);
+                      }}
+                      type="button"
+                      variant="ghost"
+                      className="source-group-handle"
+                      data-no-edge-back=""
+                      data-tab-swipe-ignore="true"
+                      data-no-haptic=""
+                      aria-label={tr("settings.dragGroupHandle", group.name)}
+                      title={tr("settings.dragGroupHandle", group.name)}
+                      onKeyDown={event => handleHandleKeyDown(event, group.id, index)}
+                      onPointerDown={event => handlePointerDown(event, group.id, index)}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerCancel}
+                      onLostPointerCapture={handlePointerCancel}
+                    >
+                      <IGripVertical size={16} />
+                    </Button>
+                  )}
+                  <span className="source-group-name">{group.name}</span>
+                  <div className="source-group-actions">
+                    {isSorting ? (
                       <>
                         <Button
+                          ref={el => {
+                            if (el) upBtnRefs.current.set(group.id, el);
+                            else upBtnRefs.current.delete(group.id);
+                          }}
                           type="button"
                           variant="secondary"
                           className="source-group-order-btn"
                           aria-label={tr("settings.moveGroupUp", group.name)}
                           title={tr("settings.moveGroupUp", group.name)}
                           disabled={index === 0 || Boolean(dragVisual)}
-                          onClick={() => handleMoveButton(group.id, -1)}
+                          onClick={event => handleMove(group.id, index, -1, document.activeElement === event.currentTarget ? "button" : "none")}
                         >
                           <IChevronUp size={15} />
                         </Button>
                         <Button
+                          ref={el => {
+                            if (el) downBtnRefs.current.set(group.id, el);
+                            else downBtnRefs.current.delete(group.id);
+                          }}
                           type="button"
                           variant="secondary"
                           className="source-group-order-btn"
                           aria-label={tr("settings.moveGroupDown", group.name)}
                           title={tr("settings.moveGroupDown", group.name)}
                           disabled={index === organization.groups.length - 1 || Boolean(dragVisual)}
-                          onClick={() => handleMoveButton(group.id, 1)}
+                          onClick={event => handleMove(group.id, index, 1, document.activeElement === event.currentTarget ? "button" : "none")}
                         >
                           <IChevronDown size={15} />
                         </Button>
                       </>
+                    ) : (
+                      <>
+                        <Button
+                          variant="secondary"
+                          className="source-group-action-btn"
+                          aria-label={tr("settings.renameGroup", group.name)}
+                          onClick={() => { setEdit(group); setError(""); }}
+                        >
+                          {tr("settings.rename")}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          className="source-group-action-btn"
+                          aria-label={tr("settings.deleteGroup", group.name)}
+                          onClick={() => { setDeleteId(group.id); setError(""); }}
+                        >
+                          {tr("common.delete")}
+                        </Button>
+                      </>
                     )}
-                    <Button variant="secondary" className={BUTTON} aria-label={tr("settings.renameGroup", group.name)}
-                      disabled={Boolean(dragVisual)}
-                      onClick={() => { setEdit(group); setError(""); }}>{tr("settings.rename")}</Button>
-                    <Button variant="secondary" className={BUTTON} aria-label={tr("settings.deleteGroup", group.name)}
-                      disabled={Boolean(dragVisual)}
-                      onClick={() => { setDeleteId(group.id); setError(""); }}>{tr("common.delete")}</Button>
                   </div>
                 </Surface>
               );

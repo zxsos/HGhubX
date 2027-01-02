@@ -42,4 +42,4 @@
 
 ### 视频源分组
 
-标准版导入预览和设置复用 [SourceGroupPicker](../../src/features/settings/SourceGroupPicker.tsx)。导入时默认折叠，展开后用已有复选框勾选多个分组，超过八个时可搜索；新组名随确认一起提交。批量管理默认「加入」，移出与替换需显式选择。分组筛选沿用应用内选择器，不使用原生下拉框。在「设置 → 视频源 → 管理分组」（[SourceGroupsPanel](../../src/features/settings/SourceOrganizationPanel.tsx)）中，存在 2 个及以上分组时支持通过专用拖拽手柄（Pointer Events + 边缘自动滚动 + 方向键，手柄限定 `touch-action: none` 与 `data-tab-swipe-ignore` 以兼顾移动端列表滚动与侧滑返回）及「上移 / 下移」图标按钮自定义分组顺序，持久化至 `hghubx_source_organization_v1` 的 `groups` 数组并自动同步至全部筛选器与快捷切源分组栏。
+标准版导入预览和设置复用 [SourceGroupPicker](../../src/features/settings/SourceGroupPicker.tsx)。导入时默认折叠，展开后用已有复选框勾选多个分组，超过八个时可搜索；新组名随确认一起提交。批量管理默认「加入」，移出与替换需显式选择。分组筛选沿用应用内选择器，不使用原生下拉框。在「设置 → 视频源 → 管理分组」（[SourceGroupsPanel](../../src/features/settings/SourceOrganizationPanel.tsx)）中，存在 2 个及以上分组时顶栏提供与「新建分组」并排的「排序 / 完成」模式切换：常规态保持「名称 + 重命名 / 删除」单行卡片，进入排序态后切换为「拖拽手柄 + 名称 + 上移 / 下移圆钮」单行网格（桌面与 320px 起移动端均不折行、触控热区 44×44px），支持 Pointer Events 跟手拖拽（边缘自动滚动、手势冲突隔离、拖拽中按 `Escape` 仅取消拖拽不关闭外层弹窗）、方向键与按钮首尾边界焦点保持，持久化至 `hghubx_source_organization_v1` 的 `groups` 数组并自动同步至全部筛选器与快捷切源分组栏。
