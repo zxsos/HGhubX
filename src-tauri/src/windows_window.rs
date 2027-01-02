@@ -65,9 +65,10 @@ const fn rgb_colorref(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-/// 同步更新 Windows `WRY_WEBVIEW` 子容器 `WM_ERASEBKGND` 使用的主题背景色。
-pub(crate) fn set_main_background_color(r: u8, g: u8, b: u8) {
-    MAIN_BG_COLORREF.store(rgb_colorref(r, g, b), Ordering::Relaxed);
+/// 同步更新 Windows `WRY_WEBVIEW` 子容器 `WM_ERASEBKGND` 使用的主题背景色；颜色发生变化时返回 `true`。
+pub(crate) fn set_main_background_color(r: u8, g: u8, b: u8) -> bool {
+    let next = rgb_colorref(r, g, b);
+    MAIN_BG_COLORREF.swap(next, Ordering::AcqRel) != next
 }
 
 struct MainWindowSyncState {
@@ -113,7 +114,7 @@ unsafe extern "system" fn webview_container_subclass_proc(
         WM_ERASEBKGND => {
             let mut rc = RECT::default();
             if wparam.0 != 0 && GetClientRect(hwnd, &mut rc).is_ok() {
-                let color = COLORREF(MAIN_BG_COLORREF.load(Ordering::Relaxed));
+                let color = COLORREF(MAIN_BG_COLORREF.load(Ordering::Acquire));
                 let brush = CreateSolidBrush(color);
                 let _ = FillRect(HDC(wparam.0 as *mut _), &rc, brush);
                 let _ = DeleteObject(brush.into());
@@ -365,6 +366,9 @@ unsafe extern "system" fn main_window_subclass_proc(
             if wparam.0 == SIZE_MINIMIZED as usize {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
                 state.was_minimized.set(true);
+                if state.settle_stage.replace(0) != 0 {
+                    let _ = KillTimer(Some(hwnd), SETTLE_TIMER_ID);
+                }
                 if !state.low_memory.get() && set_memory_usage_target(&state.controller, true) {
                     state.low_memory.set(true);
                 }

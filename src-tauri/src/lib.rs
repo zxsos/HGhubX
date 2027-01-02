@@ -158,7 +158,7 @@ fn emit_windows_main_minimized(window: &tauri::Window, minimized: bool) {
     if WINDOWS_MAIN_MINIMIZED.swap(minimized, Ordering::AcqRel) == minimized {
         return;
     }
-    let _ = window.app_handle().emit("hg:window-minimized", minimized);
+    let _ = window.app_handle().emit_to("main", "hg:window-minimized", minimized);
 }
 
 #[cfg(target_env = "ohos")]
@@ -252,12 +252,13 @@ fn sync_app_theme(
             // Matches HGhubX light `--p-canvas` (#ebeef3).
             tauri::window::Color(235, 238, 243, 255)
         };
-        windows_window::set_main_background_color(bg.0, bg.1, bg.2);
-        if let Some(win) = app.get_window("main") {
-            let _ = win.set_background_color(Some(bg));
-        }
-        if let Some(wv) = app.get_webview("main") {
-            let _ = wv.set_background_color(Some(bg));
+        if windows_window::set_main_background_color(bg.0, bg.1, bg.2) {
+            if let Some(win) = app.get_window("main") {
+                let _ = win.set_background_color(Some(bg));
+            }
+            if let Some(wv) = app.get_webview("main") {
+                let _ = wv.set_background_color(Some(bg));
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
