@@ -313,8 +313,9 @@ export const RankRow = memo(function RankRow({ item, onOpen, onOpenRank, metricM
       : /hot|heat|fire|trend|热|人气/i.test(metricLabel)
         ? <IFireF size={13} aria-hidden="true" />
         : <IHeartF size={13} aria-hidden="true" />;
-  return <Button className="ios-rank-row" onClick={handleOpen}>
-    <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
+  const isTop = item.rank < 4;
+  return <Button className={`ios-rank-row${isTop ? " is-top" : ""}`} onClick={handleOpen}>
+    <span className={`ios-rank-number ${isTop ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
     <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} eager={priority} adaptive />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
     <span className="ios-rank-copy"><strong>{item.title}</strong><span>{item.tags?.slice(0, 2).join(" · ")}</span>
       <span className="ios-rank-meter" aria-hidden="true"><span style={{ width: `${Math.max(6, item.metric_value / Math.max(1, metricMax) * 100)}%` }} /></span>

@@ -130,10 +130,9 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
             const recommended = catalog.recommendedLocale === item.code && !active;
             const primaryName = item.label || item.englishName || item.code;
             const indexLetter = getLocaleIndexLetter(item.englishName, item.code, item.label);
-            const subParts = [
-              item.englishName && item.englishName.toLowerCase() !== primaryName.toLowerCase() ? item.englishName : "",
-              item.code,
-            ].filter(Boolean);
+            const englishSubtitle = item.englishName && item.englishName.toLowerCase() !== primaryName.toLowerCase()
+              ? item.englishName
+              : "";
             return (
               <div key={item.code} role="listitem" className={`hg-lang-item${active ? " is-active" : ""}`}>
                 <div className="hg-lang-row">
@@ -151,16 +150,19 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       <span className="hg-lang-name-row">
                         <span className="hg-lang-native">{primaryName}</span>
                         {recommended && <span className="hg-lang-badge is-rec">{tr("common.recommended")}</span>}
+                        {active && (
+                          <span className="hg-lang-status is-inline">
+                            <span className="hg-lang-active-mark">
+                              <ICheck size={14} />
+                              <span>{tr("common.active")}</span>
+                            </span>
+                          </span>
+                        )}
                       </span>
-                      {subParts.length > 0 && <span className="hg-lang-sub">{subParts.join(" · ")}</span>}
-                    </span>
-                    <span className="hg-lang-status">
-                      {active && (
-                        <span className="hg-lang-active-mark">
-                          <ICheck size={15} />
-                          <span>{tr("common.active")}</span>
-                        </span>
-                      )}
+                      <span className="hg-lang-sub">
+                        {englishSubtitle && <>{englishSubtitle} · </>}
+                        <span className="whitespace-nowrap">{item.code}</span>
+                      </span>
                     </span>
                   </Button>
                 </div>

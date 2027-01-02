@@ -1218,8 +1218,8 @@ export default function SourceManager({
         )}
 
         <div className="space-y-2.5">
-          <div className="px-1 flex items-center justify-between gap-2">
-            <div className="text-[12px] font-semibold text-dim">
+          <div className="px-0.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-semibold text-on/90 tabular-nums">
               {tr("i18n.installed")}{installed.length > 0 ? ` (${installed.length})` : ""}
             </div>
             <div className="flex items-center gap-2">
@@ -1564,10 +1564,10 @@ export default function SourceManager({
                       </Button>
                     ) : (
                       <Button
-                        variant="primary"
+                        variant="secondary"
                         disabled={sourceActionsBusy}
                         onClick={() => void activate(src.id, displayName)}
-                        className="src-card-btn"
+                        className="src-card-btn is-activate"
                       >
                         {tr("common.enable")}
                       </Button>

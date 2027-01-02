@@ -90,7 +90,7 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
   return (
     <section ref={sectionRef} role="region" aria-label={tr("search.searchHistory")} className={className}>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IHistory size={15} className="text-primary" />{tr("search.searchHistory")}</h2>
+        <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IHistory size={15} className="text-mut" />{tr("search.searchHistory")}</h2>
         <div className="ios-history-actions">
           <Button onClick={clearAll} className="ios-history-action">{tr("common.clear")}</Button>
           <span aria-hidden="true" className="ios-history-separator">|</span>
