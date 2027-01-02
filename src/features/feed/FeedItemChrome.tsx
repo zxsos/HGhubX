@@ -35,28 +35,66 @@ function MobileTagHint() {
   </div>;
 }
 
+function FeedContextOverlayHeader({ isDesktop, title, onBack }: { isDesktop: boolean; title?: string; onBack?: () => void }) {
+  if (!onBack) return null;
+  if (isDesktop) {
+    return (
+      <div className="desktop-context-header" style={{ zIndex: 35 }}>
+        <Button onClick={onBack} aria-label={tr("common.back")} title={tr("common.back")}><IBack size={17} /></Button>
+        {title ? <span>{title}</span> : null}
+      </div>
+    );
+  }
+  return (
+    <div
+      className="feed-context-top-bar absolute inset-x-0 z-[35] flex items-center gap-2 pointer-events-none"
+      style={{
+        top: "calc(var(--sat, 0px) + 8px)",
+        paddingLeft: "calc(var(--sal, 0px) + 10px)",
+        paddingRight: "calc(var(--sar, 0px) + 12px)",
+      }}
+    >
+      <Button
+        onClick={onBack}
+        aria-label={tr("common.back")}
+        className="w-10 h-10 rounded-full flex items-center justify-center bg-white/10 border border-white/15 text-white pressable elev-1 pointer-events-auto shrink-0"
+      >
+        <IBack size={20} />
+      </Button>
+      {title ? <span className="text-[15px] font-semibold hg-ink hg-ov-shadow truncate">{title}</span> : null}
+    </div>
+  );
+}
+
 export function FeedSkippingBlocked({ active }: { active: boolean }) {
-  return <div className="absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
+  return <div className="hg-player-ui absolute inset-0 bg-black flex items-center justify-center" inert={!active || undefined} aria-hidden={!active || undefined}>
     {active && <Loader className="w-9 h-9 spinner" label={tr("feed.skippingBlockedItem")} />}
   </div>;
 }
 
-export function FeedEmpty({ active, onBack }: { active: boolean; onBack?: () => void }) {
-  return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
-    <span className="text-[14px] text-white/70">{tr("feed.noPlayableItemsInCurrentList")}</span>
+export function FeedEmpty({ active, isDesktop = false, title = "", onBack }: {
+  active: boolean; isDesktop?: boolean; title?: string; onBack?: () => void;
+}) {
+  return <div className="hg-player-ui absolute inset-0 bg-black flex flex-col items-center justify-center gap-3 px-6 text-center" inert={!active || undefined} aria-hidden={!active || undefined}>
+    <FeedContextOverlayHeader isDesktop={isDesktop} title={title} onBack={onBack} />
+    <span className="text-[14px] text-white/75">{tr("feed.noPlayableItemsInCurrentList")}</span>
     <PreferenceStorageNotice className="mx-4 max-w-sm" />
-    {onBack && <Button onClick={onBack} className="min-h-11 bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
+    {onBack && <Button onClick={onBack} className="min-h-11 border border-white/15 bg-white/10 px-5 text-white text-[13.5px] font-medium pressable">{tr("common.back")}</Button>}
   </div>;
 }
 
-export function FeedTagGatePending({ active, error, recoveryKey, onRetry }: {
-  active: boolean; error?: string; recoveryKey: string; onRetry: () => void;
+export function FeedTagGatePending({ active, isDesktop = false, title = "", error, recoveryKey, onRetry, onBack }: {
+  active: boolean; isDesktop?: boolean; title?: string; error?: string; recoveryKey: string; onRetry: () => void; onBack?: () => void;
 }) {
-  return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3"
+  return <div className="hg-player-ui absolute inset-0 bg-black flex flex-col items-center justify-center gap-3 px-6 text-center"
     inert={!active || undefined} aria-hidden={!active || undefined}>
+    <FeedContextOverlayHeader isDesktop={isDesktop} title={title} onBack={onBack} />
     {error ? <>
-      <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
-      <Button onClick={onRetry} className="min-h-11 bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
+      <span className="text-[13px] text-white/75">{tr("feed.unableToLoadContentRightNow")}</span>
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
+        <Button onClick={onRetry} className="min-h-11 bg-white px-5 text-[#191919] text-[13.5px] font-semibold pressable">{tr("common.retry")}</Button>
+        {onBack && <Button onClick={onBack} className="min-h-11 border border-white/15 bg-white/10 px-5 text-white text-[13.5px] font-medium pressable">{tr("common.back")}</Button>}
+      </div>
       <ErrorRecoveryActions variant="overlay" siteAccessOnly compact error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
     </> : active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
   </div>;
@@ -182,9 +220,9 @@ const FeedItemChrome = memo(function FeedItemChrome({
       )}
 
       {/* 顶部 */}
-      {!fs && !clean && mode === "context" ? (
+      {!fs && (!clean || (isActive && Boolean(err))) && mode === "context" ? (
         isDesktop ? (
-          <div className="desktop-context-header">
+          <div className="desktop-context-header" style={isActive && err ? { zIndex: 35 } : undefined}>
             <Button onClick={onBack} aria-label={tr("common.back")} title={tr("common.back")}><IBack size={17} /></Button>
             <span>{title}</span>
             <small>{index + 1} / {effectiveLength}</small>
@@ -192,14 +230,14 @@ const FeedItemChrome = memo(function FeedItemChrome({
         ) : (
           <>
             <div className="mobile-idle-chrome mobile-feed-top-scrim" aria-hidden="true" />
-            <div className={`mobile-idle-chrome feed-context-top-bar absolute inset-x-0 z-30 flex items-center justify-between gap-2 pointer-events-none${topTools ? " has-inline-tools" : ""}`}
+            <div className={`${isActive && err ? "" : "mobile-idle-chrome "}feed-context-top-bar absolute inset-x-0 ${isActive && err ? "z-[35]" : "z-30"} flex items-center justify-between gap-2 pointer-events-none${topTools ? " has-inline-tools" : ""}`}
               style={{
                 top: "calc(var(--sat, 0px) + 8px)",
                 paddingLeft: "calc(var(--sal, 0px) + 10px)",
                 paddingRight: "calc(var(--feed-sar, var(--sar, 0px)) + 12px)",
               }}>
               <div className="flex items-center gap-2 flex-1 min-w-0 pointer-events-none">
-                <Button onClick={onBack} aria-label={tr("common.back")} className="hg-chip w-10 h-10 rounded-full flex items-center justify-center pressable elev-1 pointer-events-auto shrink-0"><IBack size={20} /></Button>
+                <Button onClick={onBack} aria-label={tr("common.back")} className={`hg-chip w-10 h-10 rounded-full flex items-center justify-center pressable elev-1 pointer-events-auto shrink-0${isActive && err ? " border border-white/15" : ""}`}><IBack size={20} /></Button>
                 <span className="text-[15px] font-semibold hg-ink hg-ov-shadow truncate">{title}</span>
               </div>
               {topTools}

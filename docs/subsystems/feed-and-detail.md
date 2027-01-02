@@ -136,6 +136,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   这避免把旧标签或旧正文带进新会话，同时也减少短时间内反复点进同一视频时的重复详情请求。
 - 详情读失败不能标记 `checked`，不能把 `tags` 当空数组；启用过滤时不能让播放器抢跑。
   标签门重试会删除对应 `tagErrors` 并增加 `proxyRetry`。
+  `FeedTagGatePending`（加载态与失败态）与 `FeedEmpty` 在 `mode === "context"`（存在 `onBack`）下跨桌面与移动端始终渲染安全区左上角返回栏（并在失败态与「重试」并列提供「返回」按钮），且与 `FeedSkippingBlocked` 均附带 `.hg-player-ui` 保持浅色主题下的暗底加载指示器与焦点环对比度；进入上述早退门控时若仍处于移动端沉浸全屏（`fs`）会自动退出全屏以免隐藏底栏；常规播放失败（`err`）会立即唤醒隐藏态控制层并在清屏态下保持上下文顶部返回栏可见且层级高于错误浮层，防止无系统返回键的 iOS 或清屏/全屏态下无法退页。
 - `useFeedDetails.requestDetail` 按源修订、账号及代次与线路隔离近期缓存及在途请求，并监听 `hg:line-changed`/`hg:proxy-changed` 整体递增失效代次；详情/标签 effect 返回后仍检查组件挂载及 `actionContext` 的账号/线路，
   动作返回后另由 `actionIsCurrent()` 校验完整动作上下文，防止旧结果更新当前反馈。
 - 标签过滤不是内容搜索：`normalizeTag` 只做大小写/空白归一，不做模糊匹配；

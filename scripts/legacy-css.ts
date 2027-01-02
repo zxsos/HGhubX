@@ -101,6 +101,10 @@ function pickColorMixStop(inner: string, prop: string, inGradient: boolean): str
   return chosen;
 }
 
+function isStaticSrgbColorMix(inner: string): boolean {
+  return /^in\s+srgb\s*,/i.test(inner.trim()) && !/\b(?:var\s*\(|currentcolor\b)/i.test(inner);
+}
+
 export function replaceColorMixInValue(value: string, prop: string): string | null {
   if (!/color-mix\s*\(/i.test(value)) return null;
   const re = /color-mix\s*\(/gi;
@@ -116,6 +120,10 @@ export function replaceColorMixInValue(value: string, prop: string): string | nu
     const closeParen = findClosingParen(value, openParen);
     if (closeParen === -1) return null;
     const inner = value.slice(openParen + 1, closeParen);
+    if (isStaticSrgbColorMix(inner)) {
+      re.lastIndex = closeParen + 1;
+      continue;
+    }
     const replacement = pickColorMixStop(inner, prop, inGradient);
     if (!replacement) return null;
     out += value.slice(cursor, start) + replacement;

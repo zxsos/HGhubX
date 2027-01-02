@@ -389,16 +389,20 @@ export default function Feed({
     capabilities.search, cb.onOpenSearch,
   ]);
 
+  const earlyGate = Boolean((curId && mode === "home" && blocked) || (curId && filtering && !tagsReady) || !effectiveVideoIds.length);
+  useEffect(() => { if (err) wake(); }, [err, wake]);
+  useEffect(() => { if (active && fs && earlyGate) setFs(false); }, [active, fs, earlyGate, setFs]);
+
   if (curId && mode === "home" && blocked) return <FeedSkippingBlocked active={active} />;
 
   if (curId && filtering && !tagsReady) {
-    return <FeedTagGatePending active={active} error={tagErrors[tagKey]} recoveryKey={tagKey} onRetry={() => {
+    return <FeedTagGatePending active={active} isDesktop={isDesktop} title={title} error={tagErrors[tagKey]} recoveryKey={tagKey} onBack={onBack} onRetry={() => {
       clearTagError(tagKey);
       setProxyRetry(value => value + 1);
     }} />;
   }
 
-  if (!effectiveVideoIds.length) return <FeedEmpty active={active} onBack={onBack} />;
+  if (!effectiveVideoIds.length) return <FeedEmpty active={active} isDesktop={isDesktop} title={title} onBack={onBack} />;
 
   const itemSurfaceKey = `${accountScope}:${lineEpoch}:${kind}:${curId}`;
   if (playUrl) surfaceItemKeyRef.current = itemSurfaceKey;
