@@ -127,13 +127,35 @@ export function resolveCrossSearchTargets(
   return picked;
 }
 
-export function useCrossSourceSearch() {
-  const [state, setState] = useState<CrossSearchState>(EMPTY_CROSS_STATE);
+function normalizeRestoredCrossState(raw: CrossSearchState): CrossSearchState {
+  if (!raw.loading && !raw.statuses.some((row) => isCrossStatusPending(row.status))) {
+    return raw;
+  }
+  return {
+    ...raw,
+    statuses: raw.statuses.map((row) =>
+      isCrossStatusPending(row.status)
+        ? { ...row, status: "cancelled" as const }
+        : row,
+    ),
+    loading: false,
+  };
+}
+
+export function useCrossSourceSearch(
+  initial: { state: CrossSearchState; targets: CrossSearchTarget[] } | null = null,
+) {
+  const [state, setState] = useState<CrossSearchState>(() =>
+    initial ? normalizeRestoredCrossState(initial.state) : EMPTY_CROSS_STATE,
+  );
   const seqRef = useRef(0);
-  const targetsRef = useRef<CrossSearchTarget[]>([]);
-  const queryRef = useRef<{ keyword: string; kind: "video" | "post" }>({ keyword: "", kind: "video" });
+  const targetsRef = useRef<CrossSearchTarget[]>(initial ? [...initial.targets] : []);
+  const queryRef = useRef<{ keyword: string; kind: "video" | "post" }>(
+    initial ? { keyword: initial.state.keyword, kind: initial.state.kind } : { keyword: "", kind: "video" },
+  );
   const statusesRef = useRef<CrossSearchSourceStatus[]>([]);
   statusesRef.current = state.statuses;
+  const getTargets = useCallback(() => targetsRef.current, []);
 
   const clear = useCallback(() => {
     seqRef.current += 1;
@@ -334,5 +356,5 @@ export function useCrossSourceSearch() {
     runQueue(seq, retryTargets, keyword, kind);
   }, [runQueue]);
 
-  return { state, search, stop, retrySource, retryFailed, clear };
+  return { state, search, stop, retrySource, retryFailed, clear, getTargets };
 }

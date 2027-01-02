@@ -855,7 +855,7 @@ html.theme-light .ios-sort-menu {
 .ios-surface .ios-shelf-wrap,
 .ios-dialog .ios-shelf-wrap,
 .video-details-panel .ios-shelf-wrap { --shelf-fade-bg:var(--p-s1); }
-.ios-shelf-rail { display:flex; gap:12px; scroll-snap-type:x proximity; margin-inline:calc(-1 * (var(--ios-page-inset) + var(--sal,0px))) calc(-1 * (var(--ios-page-inset) + var(--sar,0px))); padding-inline:calc(var(--ios-page-inset) + var(--sal,0px)) calc(var(--ios-page-inset) + var(--sar,0px)); scroll-padding-inline:calc(var(--ios-page-inset) + var(--sal,0px)); }
+.ios-shelf-rail { display:flex; gap:12px; scroll-snap-type:x proximity; overflow-anchor:none; margin-inline:calc(-1 * (var(--ios-page-inset) + var(--sal,0px))) calc(-1 * (var(--ios-page-inset) + var(--sar,0px))); padding-inline:calc(var(--ios-page-inset) + var(--sal,0px)) calc(var(--ios-page-inset) + var(--sar,0px)); scroll-padding-inline:calc(var(--ios-page-inset) + var(--sal,0px)); }
 .ios-shelf-wrap.is-contained .ios-shelf-rail,
 .ios-surface .ios-shelf-rail,
 .video-details-panel .ios-shelf-rail { margin-inline:-8px; padding:8px; scroll-padding-inline:8px; }

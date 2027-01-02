@@ -39,6 +39,12 @@ import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { useSearchResults } from "./useSearchResults";
 import {
+  clearSearchSessionSnapshot,
+  readSearchSessionSnapshot,
+  updateSearchSessionScrollTop,
+  writeSearchSessionSnapshot,
+} from "./searchSessionCache";
+import {
   resolveCrossSearchTargets,
   useCrossSourceSearch,
   type CrossSearchPostItem,
@@ -90,8 +96,6 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const [searchScope, setSearchScope] = useState<CrossSearchScope>(() => readSearchScope());
   const [crossViewMode, setCrossViewMode] = useState<CrossSearchViewMode>(() => readSearchViewMode());
   const [groupSheetOpen, setGroupSheetOpen] = useState(false);
-  const [resultSourceFilter, setResultSourceFilter] = useState<string>("all");
-  const crossSearch = useCrossSourceSearch();
   const switchingSearchRef = useRef(false);
   const handleChangeCrossViewMode = useCallback((mode: CrossSearchViewMode) => {
     setCrossViewMode(mode);
@@ -172,19 +176,33 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const sourceIdentity = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
   const prevSourceIdentityRef = useRef(sourceIdentity);
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
-  const [q, setQ] = useState("");
-  const [submitted, setSubmitted] = useState("");
-  const [tab, setTab] = useState<"video" | "post">(() => defaultTab);
-  const [scrolled, setScrolled] = useState(false);
-  const scrolledRef = useRef(false);
+  const singleSessionScope = JSON.stringify([activeSource?.id ?? "", accountScope, lineEpoch]);
+  const crossSessionScope = JSON.stringify([effectiveSearchScope]);
+  const [restoredSession] = useState(() => readSearchSessionSnapshot(singleSessionScope, crossSessionScope));
+  const restoredScrollTopRef = useRef(restoredSession?.scrollTop ?? 0);
+  const [resultSourceFilter, setResultSourceFilter] = useState<string>(() => restoredSession?.resultSourceFilter ?? "all");
+  const crossSearch = useCrossSourceSearch(
+    restoredSession?.mode === "cross" && restoredSession.crossState
+      ? { state: restoredSession.crossState, targets: restoredSession.crossTargets }
+      : null,
+  );
+  const [q, setQ] = useState(() => restoredSession?.q ?? "");
+  const [submitted, setSubmitted] = useState(() => restoredSession?.submitted ?? "");
+  const [tab, setTab] = useState<"video" | "post">(() => restoredSession?.tab ?? defaultTab);
+  const [scrolled, setScrolled] = useState(() => (restoredSession?.scrollTop ?? 0) > 4);
+  const scrolledRef = useRef((restoredSession?.scrollTop ?? 0) > 4);
+  const submittedRef = useRef(submitted);
+  submittedRef.current = submitted;
   const handleSearchScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
-    const next = e.currentTarget.scrollTop > 4;
+    const top = e.currentTarget.scrollTop;
+    if (submittedRef.current) updateSearchSessionScrollTop(top);
+    const next = top > 4;
     if (scrolledRef.current !== next) {
       scrolledRef.current = next;
       setScrolled(next);
     }
   }, []);
-  const results = useSearchResults();
+  const results = useSearchResults(restoredSession?.mode === "single" ? restoredSession.singleResult : null);
   const { result, request, loading, error: err } = results;
   const items = result?.kind === "video" ? result.items as VideoCard[] : [];
   const posts = result?.kind === "post" ? result.items as Post[] : [];
@@ -193,6 +211,40 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const resetSearchRef = useRef<(focus?: boolean) => void>(() => {});
+  useLayoutEffect(() => {
+    const savedTop = restoredScrollTopRef.current;
+    if (savedTop <= 0 || !scrollRef.current) return;
+    restoredScrollTopRef.current = 0;
+    scrollRef.current.scrollTop = savedTop;
+  }, []);
+  useEffect(() => {
+    if (!submitted) return;
+    writeSearchSessionSnapshot({
+      mode: isCrossMode ? "cross" : "single",
+      scopeKey: isCrossMode ? crossSessionScope : singleSessionScope,
+      q,
+      submitted,
+      tab,
+      searchScope: effectiveSearchScope,
+      resultSourceFilter,
+      scrollTop: scrollRef.current?.scrollTop ?? 0,
+      singleResult: isCrossMode ? null : result,
+      crossState: isCrossMode ? crossSearch.state : null,
+      crossTargets: isCrossMode ? crossSearch.getTargets() : [],
+    });
+  }, [
+    submitted,
+    q,
+    tab,
+    isCrossMode,
+    effectiveSearchScope,
+    resultSourceFilter,
+    singleSessionScope,
+    crossSessionScope,
+    result,
+    crossSearch.state,
+    crossSearch.getTargets,
+  ]);
   const deferDiscovery = activeSource?.networkMode === "browser";
   const accountRevision = accountGeneration();
   const hotScope = JSON.stringify([
@@ -362,6 +414,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
   const dockHosted = isMobile && useMobileSearchDockHosted();
   const resetSearch = (focus = true) => {
+    clearSearchSessionSnapshot();
     results.clear();
     crossSearch.clear();
     setQ("");
@@ -654,6 +707,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     onChange: (next: string) => {
       setQ(next);
       if (!next && submitted) {
+        clearSearchSessionSnapshot();
         setSubmitted("");
         setResultSourceFilter("all");
         results.clear();
@@ -721,7 +775,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 onChange={(e) => {
                   const next = e.target.value;
                   setQ(next);
-                  if (!next && submitted) { setSubmitted(""); setResultSourceFilter("all"); results.clear(); crossSearch.clear(); }
+                  if (!next && submitted) { clearSearchSessionSnapshot(); setSubmitted(""); setResultSourceFilter("all"); results.clear(); crossSearch.clear(); }
                 }}
                 placeholder={searchPlaceholder}
                 className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />

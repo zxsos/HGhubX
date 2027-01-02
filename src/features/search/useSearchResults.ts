@@ -8,7 +8,7 @@ import { AUTO_LOAD_EMPTY_PAGE_LIMIT } from "../../shared/lib/useAutoLoadMore";
 import { tr } from "../../shared/i18n";
 
 type SearchKind = "video" | "post";
-type Result = {
+export type SearchResult = {
   keyword: string; kind: SearchKind; items: (VideoCard | Post)[];
   page: number; pages: number; total: number | null;
 };
@@ -18,7 +18,7 @@ const CACHE_LIMIT = 8;
 const CACHE_ITEMS = 200;
 
 /** Keep query identity together with its cards so pending searches never relabel old content. */
-export function useSearchResults() {
+export function useSearchResults(initialResult: SearchResult | null = null) {
   const { lineEpoch } = useSourceState();
   const { accountScope } = useAccountScope();
   const { preferences, blockReason } = useContentPreferences();
@@ -27,22 +27,26 @@ export function useSearchResults() {
   blockReasonRef.current = blockReason;
   const filteringRef = useRef(filtering);
   filteringRef.current = filtering;
-  const [result, setResult] = useState<Result | null>(null);
-  const [request, setRequest] = useState<Request | null>(null);
+  const [result, setResult] = useState<SearchResult | null>(initialResult);
+  const [request, setRequest] = useState<Request | null>(() =>
+    initialResult ? { keyword: initialResult.keyword, kind: initialResult.kind, page: initialResult.page } : null,
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [emptyStreak, setEmptyStreak] = useState(0);
-  const current = useRef<Result | null>(null);
-  const attempt = useRef<Request | null>(null);
+  const current = useRef<SearchResult | null>(initialResult);
+  const attempt = useRef<Request | null>(
+    initialResult ? { keyword: initialResult.keyword, kind: initialResult.kind, page: initialResult.page } : null,
+  );
   const busy = useRef(false);
   const sequence = useRef(0);
-  const cache = useRef(new Map<string, { result: Result; at: number }>());
+  const cache = useRef(new Map<string, { result: SearchResult; at: number }>());
   useEffect(() => () => { sequence.current++; }, []);
   useEffect(() => { setEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const envKey = `${accountScope}:${lineEpoch}`;
   const prevEnvRef = useRef(envKey);
 
-  const publish = (value: Result | null) => { current.current = value; setResult(value); };
+  const publish = (value: SearchResult | null) => { current.current = value; setResult(value); };
   const run = async (next: Request, reuse = false) => {
     if (busy.current && (next.page > 1 || (attempt.current?.keyword === next.keyword
       && attempt.current.kind === next.kind && attempt.current.page === next.page))) return;
@@ -85,7 +89,7 @@ export function useSearchResults() {
         setEmptyStreak(0);
       }
       const total = response?.pagination?.total;
-      const value: Result = { keyword: next.keyword, kind: next.kind, items, page: next.page,
+      const value: SearchResult = { keyword: next.keyword, kind: next.kind, items, page: next.page,
         pages: Math.max(next.page, response?.pagination?.pages || next.page),
         total: !Number.isFinite(total) || total < items.length ? null : total };
       publish(value);

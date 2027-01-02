@@ -124,8 +124,8 @@ export function mergeCategoryEntries(
 }
 
 /**
- * Build a cross-channel round-robin hero spotlight from already-loaded video/feed channel previews,
- * plus per-channel exclusion sets for shelves that still keep at least `MIN_SHELF_REMAINING` cards.
+ * Build a cross-channel round-robin hero spotlight from already-loaded video/feed channel previews.
+ * Channel shelves keep their full chronological order so the newest video always stays at slot 1.
  */
 export function buildCrossChannelHero({
   channels,
@@ -133,7 +133,6 @@ export function buildCrossChannelHero({
   isChannelQueued,
   paused,
   isBlocked,
-  prevPickedKeysByChannel,
 }: {
   channels: readonly CategoryOverviewChannel[];
   getPreview: (channelId: string) => CategoryOverviewPreview | undefined;
@@ -184,11 +183,11 @@ export function buildCrossChannelHero({
 
   const slides: CategoryHeroSlide[] = [];
   const seenHeroKeys = new Set<string>();
-  const pickedByChannel = new Map<string, Set<string>>();
+  const pickedCountByChannel = new Map<string, number>();
 
   const pickRoundRobin = (maxPerChannel: number) => {
     const cursor = pools.map(() => 0);
-    const takenCount = pools.map((pool) => pickedByChannel.get(pool.channelId)?.size ?? 0);
+    const takenCount = pools.map((pool) => pickedCountByChannel.get(pool.channelId) ?? 0);
     let progressed = true;
     while (slides.length < MAX_HERO_SLIDES && progressed) {
       progressed = false;
@@ -202,12 +201,7 @@ export function buildCrossChannelHero({
           if (seenHeroKeys.has(key)) continue;
           seenHeroKeys.add(key);
           takenCount[i] += 1;
-          let channelSet = pickedByChannel.get(pool.channelId);
-          if (!channelSet) {
-            channelSet = new Set<string>();
-            pickedByChannel.set(pool.channelId, channelSet);
-          }
-          channelSet.add(key);
+          pickedCountByChannel.set(pool.channelId, takenCount[i]);
           slides.push({
             video,
             channelId: pool.channelId,
@@ -236,33 +230,5 @@ export function buildCrossChannelHero({
   const distinctChannels = new Set(slides.map((s) => s.channelId));
   const multiChannel = distinctChannels.size >= 2;
 
-  const reuseIfEqual = (channelId: string, nextSet: ReadonlySet<string>): ReadonlySet<string> => {
-    const prev = prevPickedKeysByChannel?.get(channelId);
-    if (prev && prev.size === nextSet.size) {
-      let same = true;
-      for (const key of nextSet) {
-        if (!prev.has(key)) { same = false; break; }
-      }
-      if (same) return prev;
-    }
-    return nextSet;
-  };
-  const pickedKeysByChannel = new Map<string, ReadonlySet<string>>();
-  for (const pool of pools) {
-    const overlapKeys = new Set<string>();
-    for (const v of pool.allowedVideos) {
-      const key = cardIdentityKey(v);
-      if (seenHeroKeys.has(key)) overlapKeys.add(key);
-    }
-    if (overlapKeys.size > 0 && pool.allowedVideos.length - overlapKeys.size >= MIN_SHELF_REMAINING) {
-      pickedKeysByChannel.set(pool.channelId, reuseIfEqual(pool.channelId, overlapKeys));
-      continue;
-    }
-    const directPicked = pickedByChannel.get(pool.channelId);
-    if (directPicked?.size && pool.allowedVideos.length - directPicked.size >= MIN_SHELF_REMAINING) {
-      pickedKeysByChannel.set(pool.channelId, reuseIfEqual(pool.channelId, directPicked));
-    }
-  }
-
-  return { slides, multiChannel, pickedKeysByChannel };
+  return { slides, multiChannel, pickedKeysByChannel: EMPTY_PICKED_MAP };
 }

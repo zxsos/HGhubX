@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ios/controls";
 import { IChevL, IChevR } from "./icons";
 import { tr } from "../i18n";
@@ -102,11 +102,23 @@ export const HorizontalShelf = memo(function HorizontalShelf({
 }: HorizontalShelfProps) {
   const railRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const startGuardRafRef = useRef<number | null>(null);
+  const atStartRef = useRef(true);
+  const firstChildRef = useRef<Element | null>(null);
+  const guardStartUntilRef = useRef(0);
   const activeRef = useRef(active);
   activeRef.current = active;
   const dirtyRef = useRef(true);
   const hasMeasuredRef = useRef(false);
   const [fade, setFade] = useState({ left: false, right: false });
+
+  const releaseStartGuard = useCallback(() => {
+    guardStartUntilRef.current = 0;
+    if (startGuardRafRef.current !== null) {
+      window.cancelAnimationFrame(startGuardRafRef.current);
+      startGuardRafRef.current = null;
+    }
+  }, []);
 
   const sync = useCallback(() => {
     const el = railRef.current;
@@ -134,10 +146,51 @@ export const HorizontalShelf = memo(function HorizontalShelf({
     });
   }, [sync]);
 
+  const handleRailScroll = useCallback(() => {
+    const el = railRef.current;
+    if (el) {
+      if (guardStartUntilRef.current > performance.now() && el.scrollLeft > 0) {
+        el.scrollLeft = 0;
+        atStartRef.current = true;
+        scheduleSync();
+        return;
+      }
+      atStartRef.current = el.scrollLeft <= 2;
+    }
+    scheduleSync();
+  }, [scheduleSync]);
+
+  // Chromium scroll-snap re-snapping preserves the old leading child when a new item is prepended,
+  // involuntarily shifting scrollLeft rightward on shelves the user never scrolled.
+  useLayoutEffect(() => {
+    const el = railRef.current;
+    if (!el) return;
+    const currentFirst = el.firstElementChild;
+    const prevFirst = firstChildRef.current;
+    firstChildRef.current = currentFirst;
+    if (prevFirst && currentFirst && prevFirst !== currentFirst && atStartRef.current) {
+      guardStartUntilRef.current = performance.now() + 200;
+      if (el.scrollLeft > 0) el.scrollLeft = 0;
+      if (startGuardRafRef.current !== null) window.cancelAnimationFrame(startGuardRafRef.current);
+      startGuardRafRef.current = window.requestAnimationFrame(() => {
+        startGuardRafRef.current = null;
+        if (guardStartUntilRef.current > 0 && railRef.current && railRef.current.scrollLeft > 0) {
+          railRef.current.scrollLeft = 0;
+          atStartRef.current = true;
+          sync();
+        }
+      });
+    }
+  }, [children, itemCount, sync]);
+
   useEffect(() => () => {
     if (scrollRafRef.current !== null) {
       window.cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
+    }
+    if (startGuardRafRef.current !== null) {
+      window.cancelAnimationFrame(startGuardRafRef.current);
+      startGuardRafRef.current = null;
     }
   }, []);
 
@@ -197,6 +250,7 @@ export const HorizontalShelf = memo(function HorizontalShelf({
   const step = (dir: -1 | 1) => {
     const el = railRef.current;
     if (!el) return;
+    releaseStartGuard();
     const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     el.scrollBy({
       left: dir * Math.max(240, Math.round(el.clientWidth * 0.78)),
@@ -218,7 +272,11 @@ export const HorizontalShelf = memo(function HorizontalShelf({
         aria-label={label}
         data-fade-left={fade.left ? "true" : undefined}
         data-fade-right={fade.right ? "true" : undefined}
-        onScroll={scheduleSync}
+        onPointerDown={releaseStartGuard}
+        onTouchStart={releaseStartGuard}
+        onWheel={releaseStartGuard}
+        onKeyDown={releaseStartGuard}
+        onScroll={handleRailScroll}
       >
         {children}
       </div>

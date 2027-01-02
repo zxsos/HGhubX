@@ -173,7 +173,6 @@ const CategoryChannelSection = memo(function CategoryChannelSection({
   channel,
   channelIndex,
   preview,
-  excludeKeys,
   deferred,
   paused,
   previewScope,
@@ -189,7 +188,6 @@ const CategoryChannelSection = memo(function CategoryChannelSection({
   channel: ResolvedChannel;
   channelIndex: number;
   preview?: PreviewEntry;
-  excludeKeys?: ReadonlySet<string>;
   deferred: boolean;
   paused: boolean;
   previewScope: string;
@@ -232,12 +230,7 @@ const CategoryChannelSection = memo(function CategoryChannelSection({
   const renderVideoShelf = useCallback((visible: VideoCard[]) => (
     <ChannelVideoRowShelf label={videoShelfLabel} active={active} visible={visible} channelIndex={channelIndex} title={channel.label} push={push} />
   ), [videoShelfLabel, active, channelIndex, channel.label, push]);
-  const rawVideos = preview?.videos ?? EMPTY_VIDEOS;
-  const videoList = useMemo(() => {
-    if (!excludeKeys?.size || !rawVideos.length) return rawVideos;
-    const filtered = rawVideos.filter((v) => !excludeKeys.has(cardIdentityKey(v)));
-    return filtered.length > 0 ? filtered : rawVideos;
-  }, [rawVideos, excludeKeys]);
+  const videoList = preview?.videos ?? EMPTY_VIDEOS;
 
   const loadingPreview = preview?.loading !== false;
   const verification = !paused && isSiteAccessError(preview?.error) && (
@@ -606,19 +599,15 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
     () => mergeCategoryEntries(declaredShortcuts, runtimeCategories, channels),
     [declaredShortcuts, runtimeCategories, channels],
   );
-  const prevPickedKeysRef = useRef<ReadonlyMap<string, ReadonlySet<string>> | undefined>(undefined);
   const hero = useMemo(() => {
     const byChannel = previews.scope === previewScope ? previews.byChannel : undefined;
-    const res = buildCrossChannelHero({
+    return buildCrossChannelHero({
       channels,
       getPreview: (id) => byChannel?.get(id),
       isChannelQueued: (id) => queuedPreviewsRef.current.has(id),
       paused,
       isBlocked: (video) => Boolean(blockReason(video.tags)),
-      prevPickedKeysByChannel: prevPickedKeysRef.current,
     });
-    prevPickedKeysRef.current = res.pickedKeysByChannel;
-    return res;
   }, [channels, previews, previewScope, paused, filterRevision, blockReason]);
   const videoChannels = useMemo(
     () => channels.filter((ch) => ch.kind === "video" || ch.kind === "feed"),
@@ -750,7 +739,6 @@ export default function Category({ wide, active }: { wide: boolean; active: bool
               channel={c}
               channelIndex={ci}
               preview={preview}
-              excludeKeys={hero.pickedKeysByChannel.get(c.id)}
               deferred={isDeferred(c.id, preview)}
               paused={paused}
               previewScope={previewScope}
