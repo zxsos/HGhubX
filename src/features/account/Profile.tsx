@@ -2087,7 +2087,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   const segmentedTabs = (
     <SegmentedControl
-      className={`${compactDesktop ? "" : "mt-4"} ${!isMobile ? "is-compact" : ""} shrink-0`.trim()}
+      className={`${compactDesktop ? "" : "mt-2.5"} ${!isMobile ? "is-compact" : ""} shrink-0`.trim()}
       aria-label={tr("account.myLibrary")}
       activeIndex={tabIndex}
     >
@@ -2351,11 +2351,11 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               </div>
             </Surface>
           ) : (
-            <Surface className="ios-account-card shrink-0 flex flex-col gap-3 a-rise">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <Avatar size={56} name={user.nickname} hue={280} ring />
+            <Surface className="ios-account-card shrink-0 flex flex-col gap-2 a-rise">
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar size={isMobile ? 44 : 56} name={user.nickname} hue={280} ring />
                 <div className="flex-1 min-w-0">
-                  <div className="text-[16px] font-bold text-on truncate">{user.nickname}</div>
+                  <div className="text-[15.5px] font-bold text-on truncate">{user.nickname}</div>
                   <div className="text-[12px] text-mut mt-0.5 flex flex-wrap items-center gap-x-1.5">
                     <span className="truncate max-w-full">@{user.username}</span>
                     <span className="whitespace-nowrap">· ID {user.id}</span>
@@ -2367,7 +2367,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 </Button>
               </div>
               {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile || accountFeatures.following || typeof user.counts?.collect === "number" || typeof user.counts?.following === "number") && (
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-mut tabular-nums">
                 {(typeof user.counts?.like === "number" || accountFeatures.favorites || accountFeatures.profile) && (
                   <span className="whitespace-nowrap">{tr("common.likes")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
                 )}
@@ -2384,27 +2384,27 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         ) : !compactDesktop ? (
           capabilities.account ? (
             <Button onClick={() => setLoginOpen(true)}
-              className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 !py-3.5 !px-4 pressable a-rise">
-              <Avatar size={isMobile ? 52 : 42} icon={<IUser size={isMobile ? 24 : 20} />} hue={220} ring />
+              className="ios-account-card shrink-0 w-full text-left flex items-center gap-3 !py-2.5 !px-3.5 pressable a-rise">
+              <Avatar size={isMobile ? 44 : 42} icon={<IUser size={isMobile ? 20 : 20} />} hue={220} ring />
               <div className="flex-1 min-w-0">
-                <div className="text-[15.5px] font-bold text-on truncate">{tr("account.notSignedIn")}</div>
+                <div className="text-[15px] font-bold text-on truncate">{tr("account.notSignedIn")}</div>
                 <div className="text-[12px] text-mut truncate">{tr("account.signInToViewAccountFavorites")}</div>
               </div>
               <span className="inline-flex items-center justify-center gap-0.5 rounded-full bg-primary text-on-primary text-[12.5px] font-semibold shrink-0 min-h-9 h-9 pl-3.5 pr-2.5">{tr("account.signIn2")}<IChevR size={14} />
               </span>
             </Button>
           ) : (
-            <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 !py-3.5 !px-4 a-rise">
-              <Avatar size={isMobile ? 52 : 42} icon={<IUser size={isMobile ? 24 : 20} />} hue={220} ring />
+            <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3 !py-2.5 !px-3.5 a-rise">
+              <Avatar size={isMobile ? 44 : 42} icon={<IUser size={isMobile ? 20 : 20} />} hue={220} ring />
               <div className="flex-1 min-w-0">
-                <div className="text-[15.5px] font-bold text-on truncate">{tr("account.localLibrary")}</div>
+                <div className="text-[15px] font-bold text-on truncate">{tr("account.localLibrary")}</div>
                 <div className="text-[12px] text-mut truncate">{tr("account.currentSourceSupportsLocalFavoritesAnd")}</div>
               </div>
             </Surface>
           )
         ) : null}
 
-        {user && capabilities.account && accountSync.error && <div role="alert" className="mt-3 shrink-0 rounded-(--r-sm) bg-s3 px-3.5 py-3 text-[13px] flex flex-wrap items-center justify-between gap-2">
+        {user && capabilities.account && accountSync.error && <div role="alert" className="mt-2.5 shrink-0 rounded-(--r-sm) bg-s3 px-3.5 py-3 text-[13px] flex flex-wrap items-center justify-between gap-2">
           <p className={`${accountSync.authError ? "text-on" : "text-danger"} break-words flex-1 min-w-[200px]`}>{accountSync.error}</p>
           <div className="flex items-center gap-2 shrink-0">
             {accountSync.authError && (
@@ -2418,7 +2418,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
         {/* 关注 / 我的主页（宽屏桌面已收进资料卡同排） */}
         {user && capabilities.account && !compactDesktop && (accountFeatures.following || accountFeatures.profile) && (
-          <CollectionLinks className="ios-profile-links mt-4 shrink-0">
+          <CollectionLinks className="ios-profile-links mt-2.5 shrink-0">
             {accountFeatures.following && (
               <CollectionLink icon={<IHeart size={18} />} title={tr("account.following3")}
                 onClick={() => push({ kind: "following" })} />
@@ -2499,7 +2499,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
             {segmentedTabs}
 
             {tab === "fav" && !favoriteStateUnknown && (showFavKindBar || !isMobile) && (
-              <div className="mt-2.5 shrink-0 flex items-center justify-between gap-2">
+              <div className="mt-2 shrink-0 flex items-center justify-between gap-2">
                 {showFavKindBar ? favKindPills : <div />}
                 <div className="flex items-center justify-end gap-1.5 shrink-0">
                   {showFavKindBar && filterControl}
@@ -2509,7 +2509,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               </div>
             )}
             {tab === "fav" && !favoriteStateUnknown && (hasActiveFavItems || favSourceSelect) && (
-              <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2">
+              <div className="mt-2 shrink-0 flex flex-wrap items-center gap-2">
                 {favSourceSelect}
                 {hasActiveFavItems && (
                   <LocalSearchInput
@@ -2526,7 +2526,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               </div>
             )}
             {tab === "history" && history.length > 0 && (
-              <div className="mt-2.5 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
+              <div className="mt-2 shrink-0 flex flex-wrap items-center gap-2" role="toolbar" aria-label={tr("account.watchHistoryActions")}>
                 <LocalSearchInput
                   ref={localSearchRef}
                   value={localQuery}
@@ -2566,7 +2566,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         </div>}
 
         {favoritesUnknownBanner && (
-          <div role="status" className="mt-2.5 shrink-0 rounded-(--r-sm) bg-s2 border border-[var(--ios-edge)] px-3 py-2 text-[12.5px] flex flex-wrap items-center justify-between gap-2">
+          <div role="status" className="mt-2 shrink-0 rounded-(--r-sm) bg-s2 border border-[var(--ios-edge)] px-3 py-2 text-[12.5px] flex flex-wrap items-center justify-between gap-2">
             <span className="text-mut flex-1 min-w-[180px]">
               {accountSync.busy
                 ? tr("account.activeSourceFavoritesSyncing")
@@ -2587,7 +2587,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
           </div>
         )}
 
-        <div data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || otherFilterHydrating || syncingFavorites}>
+        <div data-favorite-refresh-region className="mt-2.5 flex-1" aria-busy={loading || otherFilterHydrating || syncingFavorites}>
           {favoriteSyncFailed ? (
             <Empty icon={<IStar size={24} />} title={tr("account.favoriteStatusUnknown")}
               sub={accountSync.authError ? tr("account.sessionExpiredSignInAgainTo") : tr("account.accountSyncIncompleteUnableToConfirm")}

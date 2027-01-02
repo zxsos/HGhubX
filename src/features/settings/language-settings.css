@@ -392,12 +392,23 @@ html.theme-light .hg-lang-badge.is-rec {
   }
 }
 
+@container (min-width: 700px) {
+  .hg-lang-list.is-builtin {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @supports not (container-type: inline-size) {
   @media (min-width: 960px) {
     .hg-lang-list {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
+    }
+  }
+  @media (min-width: 1020px) {
+    .hg-lang-list.is-builtin {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 }

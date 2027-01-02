@@ -124,7 +124,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
 
       <div className="hg-lang-block">
         <div className="hg-lang-group-label">{tr("i18n.builtInLanguages")}</div>
-        <div className="hg-lang-list" role="list" aria-label={tr("i18n.builtInLanguages")}>
+        <div className="hg-lang-list is-builtin" role="list" aria-label={tr("i18n.builtInLanguages")}>
           {BUILTIN_METAS.map((item) => {
             const active = catalog.locale === item.code;
             const recommended = catalog.recommendedLocale === item.code && !active;

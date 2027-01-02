@@ -40,7 +40,7 @@ function writeHotTagsCache(key: string, items: HotTagItem[]): void {
 }
 
 /** Curated popular tags returned by the active source. */
-export function SearchTags({ active }: { active: boolean }) {
+export function SearchTags({ active, className = "" }: { active: boolean; className?: string }) {
   const { push } = useNavigationActions();
   const { lineEpoch, activeSource } = useSourceState();
   const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
@@ -117,14 +117,16 @@ export function SearchTags({ active }: { active: boolean }) {
   const actionMinHeight = isMobile ? "min-h-11" : "min-h-9";
 
   return <Surface role="region" aria-label={tr("search.popularGenres")} aria-busy={loading}
-    className="mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise">
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    className={`mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise ${className}`.trim()}>
+    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IFireF size={15} className="text-primary" />{tr("search.popularGenres")}</h2>
-      <div className="flex items-center gap-1 -mr-2">
+      <div className="flex flex-wrap items-center justify-end gap-0.5 -mr-2">
         <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("search.refreshGenres")}
           className={`px-2 ${actionMinHeight} inline-flex items-center gap-1 text-[12px] text-mut pressable`}>
           {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("common.loading") : tr("common.refresh")}
         </Button>
+        {count > batchSize && <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
+          className={`px-2 ${actionMinHeight} inline-flex items-center justify-end text-[12px] text-primary pressable`}>{tr("authors.shuffle")}</Button>}
         <Button onClick={() => push({ kind: "tags" })} className={`px-2 inline-flex items-center justify-end ${actionMinHeight} text-[12px] text-primary font-semibold pressable`}>{tr("search.allTags")}</Button>
       </div>
     </div>
@@ -146,9 +148,5 @@ export function SearchTags({ active }: { active: boolean }) {
         {totalLoaded > 0 ? tr("search.allPopularGenresAreBlockedAdjust") : tr("search.noAvailableTags")}
       </p>
     ))}
-    {count > batchSize && <div className="mt-2.5 flex items-center justify-end">
-      <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
-        className={`-mr-2 px-2 ${actionMinHeight} inline-flex items-center justify-end text-[12px] text-primary font-semibold pressable`}>{tr("authors.shuffle")}</Button>
-    </div>}
   </Surface>;
 }

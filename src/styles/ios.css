@@ -127,6 +127,9 @@ a { text-underline-offset:3px; }
 .ios-segmented-items>.ios-button { flex:1; display:flex; align-items:center; justify-content:center; min-width:0; min-height:40px; height:auto; border:0; border-radius:var(--segment-radius); background:transparent; box-shadow:none; font-size:14px; font-weight:var(--hg-fw-600, 600); padding:8px 12px; color:var(--p-mut); line-height:1.4; transition:color .16s ease,scale .24s var(--motion-glide); }
 .ios-segmented-items>[aria-pressed=true] { font-weight:var(--hg-fw-650, 650); color:var(--p-on-primary)!important; }
 .ios-segmented-indicator { position:absolute; z-index:0; top:var(--segment-inset); bottom:var(--segment-inset); left:var(--segment-inset); width:calc((100% - 2*var(--segment-inset) - (var(--segment-count, 2) - 1)*var(--segment-gap))/var(--segment-count, 2)); border:0; border-radius:var(--segment-radius); background:var(--p-primary); box-shadow:var(--control-shadow); pointer-events:none; transform:translateX(calc(var(--segment-index, 0)*100% + var(--segment-index, 0)*var(--segment-gap))); transition:transform .26s var(--motion-glide); }
+html.theme-light .ios-segmented { background:var(--p-s3); border-color:rgb(18 24 38 / .08); }
+html.theme-light .ios-segmented-indicator { background:#ffffff; box-shadow:0 1px 4px rgb(16 22 36 / .12),0 0 0 1px rgb(18 24 38 / .06); }
+html.theme-light .ios-segmented-items>[aria-pressed=true] { color:var(--p-accent)!important; }
 .ios-segmented[data-empty]>.ios-segmented-indicator { opacity:0; }
 .ios-loader { display:inline-block; width:24px; height:24px; border:2.5px solid var(--p-s4); border-top-color:var(--p-primary); border-radius:50%; animation:kf-spin .75s linear infinite; vertical-align:middle; flex-shrink:0; }
 /* Thumb and press halo share the track's coordinates and the same travel distance. */
@@ -810,12 +813,15 @@ html.theme-light .ios-sort-menu {
 .ios-profile-heading { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 10px; }
 .ios-profile-heading-actions { grid-column:2; grid-row:1; display:flex; align-items:center; gap:8px; }
 .ios-profile-source-pill.ios-source-pill.ios-button { grid-column:1 / -1; grid-row:2; justify-self:start; max-width:100%; }
+@container (min-width:340px) {
+  .ios-profile-heading { grid-template-columns:auto minmax(0,1fr) auto; gap:8px; }
+  .ios-profile-source-pill.ios-source-pill.ios-button { grid-column:2; grid-row:1; justify-self:end; max-width:min(176px,44vw); }
+  .ios-profile-heading-actions { grid-column:3; grid-row:1; }
+}
 @container (min-width:460px) {
   .ios-category-heading-title { gap:12px; }
   .ios-category-source-pill.ios-source-pill.ios-button { max-width:min(220px,36vw); }
-  .ios-profile-heading { grid-template-columns:minmax(0,1fr) auto auto; }
-  .ios-profile-source-pill.ios-source-pill.ios-button { grid-column:2; grid-row:1; justify-self:end; max-width:min(220px,36vw); }
-  .ios-profile-heading-actions { grid-column:3; grid-row:1; }
+  .ios-profile-source-pill.ios-source-pill.ios-button { max-width:min(220px,36vw); }
 }
 
 .ios-dialog { overflow:auto; }
@@ -934,9 +940,10 @@ html.theme-light .ios-sort-menu {
 .ios-collection-title { display:block; font-size:14.5px; font-weight:var(--hg-fw-600, 600); line-height:1.375; }
 .ios-collection-links .ios-collection-copy { min-width:0; overflow-wrap:break-word; }
 @container (max-width:479px) {
-  .ios-account-card { padding:16px; border-radius:24px; }
+  .ios-account-card { padding:12px 14px; border-radius:20px; }
   .ios-collection-links { gap:8px; }
   .ios-collection-links>.ios-collection-link { gap:8px; padding:10px 12px; min-height:54px; }
+  .ios-collection-links.ios-profile-links>.ios-collection-link { padding:8px 12px; min-height:46px; }
   .ios-collection-links>.ios-collection-link .ios-collection-icon { width:32px; height:32px; border-radius:10px; }
   .ios-collection-links>.ios-collection-link .ios-collection-title { font-size:13.5px; line-height:1.3; }
   .ios-collection-links .ios-collection-chevron { display:none; }
@@ -1069,6 +1076,25 @@ html.theme-light .ios-settings-rail-item.ios-button[aria-selected=true] {
 @media(prefers-reduced-motion:reduce) {
   .ios-settings-panel:not([hidden]) { animation:none; }
   .ios-settings-chevron { transition:none; }
+}
+.ios-search-discovery { display:flex; flex-direction:column; gap:12px; margin-top:4px; }
+.ios-search-discovery > .ios-surface { margin-top:0; }
+@container (min-width:820px) {
+  .ios-search-discovery {
+    display:grid; grid-template-columns:minmax(0,1.38fr) minmax(260px,1fr);
+    gap:14px 16px; align-items:start;
+  }
+  .ios-search-discovery > .ios-search-card-hot { grid-column:1; grid-row:1 / span 2; }
+  .ios-search-discovery > .ios-search-card-history { grid-column:2; grid-row:1; }
+  .ios-search-discovery > .ios-search-card-authors { grid-column:2; grid-row:2; }
+  .ios-search-discovery > .ios-search-card-tags { grid-column:1 / -1; grid-row:3; }
+  .ios-search-discovery:not(:has(>.ios-search-card-history)) > .ios-search-card-authors { grid-row:1 / span 2; }
+  .ios-search-discovery:not(:has(>.ios-search-card-authors)) > .ios-search-card-history { grid-row:1 / span 2; }
+  .ios-search-discovery:not(:has(>.ios-search-card-history)):not(:has(>.ios-search-card-authors)) { grid-template-columns:minmax(0,1fr); }
+  .ios-search-discovery:not(:has(>.ios-search-card-hot)) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ios-search-discovery:not(:has(>.ios-search-card-hot)) > .ios-search-card-history { grid-column:1; grid-row:1; }
+  .ios-search-discovery:not(:has(>.ios-search-card-hot)) > .ios-search-card-authors { grid-column:2; grid-row:1; }
+  .ios-search-discovery:not(:has(>.ios-search-card-hot)) > .ios-search-card-tags { grid-column:1 / -1; grid-row:2; }
 }
 .ios-search-hot-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; }
 .ios-search-hot-item.ios-button { display:flex; align-items:center; gap:8px; width:100%; min-height:36px; padding:6px 6px; border-radius:10px; text-align:left; background:transparent; }
@@ -2428,9 +2454,21 @@ html.theme-light .ios-settings-fields > .ios-settings-subhead {
 
 /* Source Quick Switcher & Manager favicon / monogram badges */
 .source-switch-row:not(.is-active) { border:1px solid var(--ios-edge); }
+.source-switch-row.is-active {
+  border:1px solid color-mix(in srgb,var(--p-accent) 44%,transparent);
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .08);
+}
+.source-switch-row.ios-button:focus-visible {
+  outline:2px solid var(--p-accent);
+  outline-offset:2px;
+}
 html.theme-light .source-switch-row:not(.is-active) {
   background:var(--p-s3);
   border-color:rgb(18 24 38 / .10);
+}
+html.theme-light .source-switch-row.is-active {
+  border-color:color-mix(in srgb,var(--p-accent) 38%,transparent);
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .65);
 }
 .source-switch-badge {
   display:inline-flex; align-items:center; justify-content:center;

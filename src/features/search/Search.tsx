@@ -856,9 +856,15 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
       <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={handleSearchScroll} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         {!querying ? (
-          <>
+          <div className="ios-search-discovery">
+            {searchHist.length > 0 && (
+              <Surface className="ios-search-card-history rounded-(--r-md) bg-s2 p-3.5 a-rise">
+                <SearchHistory items={searchHist} onPick={(h) => { setQ(h); submit(h); }} onRemove={removeSearch} onClear={clearSearchHist} />
+              </Surface>
+            )}
+
             {capabilities.catalog.rankings && (
-              <Surface role="region" aria-label={tr("search.trendingSearches")} className="mt-1 rounded-(--r-md) bg-s2 p-3.5 a-rise">
+              <Surface role="region" aria-label={tr("search.trendingSearches")} className="ios-search-card-hot rounded-(--r-md) bg-s2 p-3.5 a-rise">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90 shrink-0"><IFireF size={15} className="text-primary" />{tr("search.trendingSearches")}</h2>
@@ -906,17 +912,11 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               </Surface>
             )}
 
-            {searchHist.length > 0 && (
-              <Surface className="mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise">
-                <SearchHistory items={searchHist} onPick={(h) => { setQ(h); submit(h); }} onRemove={removeSearch} onClear={clearSearchHist} />
-              </Surface>
-            )}
-
             {/* Sibling keys must differ; a shared key leaks the old card on every remount. */}
-            {capabilities.catalog.tags && <SearchTags key={JSON.stringify(["tags", lineEpoch, accountScope])} active={discoveryActive} />}
+            {capabilities.catalog.tags && <SearchTags key={JSON.stringify(["tags", lineEpoch, accountScope])} active={discoveryActive} className="ios-search-card-tags" />}
 
-            {capabilities.catalog.authors && <SearchAuthors key={JSON.stringify(["authors", lineEpoch, accountScope])} active={discoveryActive} />}
-          </>
+            {capabilities.catalog.authors && <SearchAuthors key={JSON.stringify(["authors", lineEpoch, accountScope])} active={discoveryActive} className="ios-search-card-authors" />}
+          </div>
         ) : (
           <>
             {canSwitchResultType && (

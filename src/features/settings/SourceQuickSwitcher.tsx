@@ -442,7 +442,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     onClick={() => void selectSource(src.id, displayName, src.active)}
                     className={`source-switch-row ${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-2.5 transition-colors pressable ${
                       src.active
-                        ? "is-active bg-pc text-on-pc inset-ring inset-ring-accent"
+                        ? "is-active bg-pc text-on-pc"
                         : "bg-s2 text-on"
                     }`}
                   >

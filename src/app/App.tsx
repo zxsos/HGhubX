@@ -2256,7 +2256,7 @@ const DesktopQuickLanguageBar = memo(function DesktopQuickLanguageBar({ baseSupp
   if (suppressed) return null;
   return (
     <Suspense fallback={null}>
-      <QuickLanguageBar surface="launch" suppressed={false} />
+      <QuickLanguageBar surface="launch" docked suppressed={false} />
     </Suspense>
   );
 });
