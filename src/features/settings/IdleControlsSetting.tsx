@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { usePreferences } from "../../shared/model/store";
@@ -6,10 +6,13 @@ import { Button, Input, SegmentedControl } from "../../shared/ui/ios/controls";
 import { ICompress } from "../../shared/ui/icons";
 
 const DELAYS = [0, 3, 5, 10] as const;
+const DEFAULT_TRANSPARENCY = 60;
 
 export default function IdleControlsSetting() {
   const id = useId();
+  const [dragging, setDragging] = useState(false);
   const { fsIdleSecs, setFsIdleSecs, idleControlsTransparency, setIdleControlsTransparency } = usePreferences();
+  const resetTransparency = () => setIdleControlsTransparency(DEFAULT_TRANSPARENCY);
   return <div className="ios-settings-row flex-wrap">
     <span className="ios-setting-icon" aria-hidden="true"><ICompress size={16} /></span>
     <div className="flex-1 text-[14px] text-on">{tr("settings.autoHideIdlePlaybackControls")}</div>
@@ -21,10 +24,22 @@ export default function IdleControlsSetting() {
     {fsIdleSecs > 0 && <div className="ios-settings-slider">
       <div className="ios-settings-slider-heading">
         <label htmlFor={id}>{tr("settings.fadeTransparency")}</label>
-        <span aria-hidden="true">{idleControlsTransparency}%</span>
+        <span
+          className="ios-settings-range-value"
+          data-dragging={dragging ? "true" : undefined}
+          onDoubleClick={resetTransparency}
+          aria-hidden="true"
+        >
+          {idleControlsTransparency}%
+        </span>
       </div>
       <Input id={id} type="range" min={10} max={90} step={1} value={idleControlsTransparency}
         aria-valuetext={`${idleControlsTransparency}%`}
+        onPointerDown={() => setDragging(true)}
+        onPointerUp={() => setDragging(false)}
+        onPointerCancel={() => setDragging(false)}
+        onBlur={() => setDragging(false)}
+        onDoubleClick={resetTransparency}
         onChange={event => setIdleControlsTransparency(event.currentTarget.valueAsNumber)}
         className="ios-settings-range"
         style={{ "--settings-range-fill": `${(idleControlsTransparency - 10) * 100 / 80}%` } as CSSProperties} />

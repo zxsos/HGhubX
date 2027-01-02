@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isMobile } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
@@ -16,6 +16,10 @@ import {
 import { useToast } from "../../shared/model/store";
 import { IMoon } from "../../shared/ui/icons";
 import { Button, Input } from "../../shared/ui/ios/controls";
+
+const HOLD_DELAY_MS = 350;
+const HOLD_REPEAT_MS = 95;
+const DEFAULT_CUSTOM_MINS = 25;
 
 export function describeSleepTimerStatus(
   sleep: ReturnType<typeof useSleepTimer>,
@@ -46,8 +50,69 @@ export function describeSleepTimerStatus(
 export default function SleepTimerSetting() {
   const sleep = useSleepTimer();
   const toast = useToast();
-  const [customDraft, setCustomDraft] = useState("");
+  const activePreset = sleep.mode === "countdown" && (SLEEP_TIMER_PRESETS as readonly number[]).includes(sleep.durationMinutes)
+    ? sleep.durationMinutes
+    : null;
+  const isCustomActive = sleep.mode === "countdown" && activePreset === null;
+  const [customDraft, setCustomDraft] = useState(() => String(isCustomActive ? sleep.durationMinutes : DEFAULT_CUSTOM_MINS));
   const [showCustom, setShowCustom] = useState(false);
+
+  const parsedCustom = clampSleepMinutes(Number(customDraft.trim()) || DEFAULT_CUSTOM_MINS);
+  const customRef = useRef(parsedCustom);
+  customRef.current = parsedCustom;
+  const holdTimerRef = useRef<number | null>(null);
+  const repeatTimerRef = useRef<number | null>(null);
+  const holdFiredRef = useRef(false);
+
+  const stopHold = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (repeatTimerRef.current !== null) {
+      window.clearInterval(repeatTimerRef.current);
+      repeatTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopHold, [stopHold]);
+
+  const stepCustom = useCallback((delta: number) => {
+    const next = clampSleepMinutes(customRef.current + delta);
+    if (next === customRef.current) {
+      stopHold();
+      return;
+    }
+    customRef.current = next;
+    setCustomDraft(String(next));
+  }, [stopHold]);
+
+  const beginHold = (delta: number) => (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    if ((delta < 0 && customRef.current <= 1) || (delta > 0 && customRef.current >= 480)) return;
+    holdFiredRef.current = false;
+    stopHold();
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      holdFiredRef.current = true;
+      stepCustom(delta);
+      repeatTimerRef.current = window.setInterval(() => {
+        if ((delta < 0 && customRef.current <= 1) || (delta > 0 && customRef.current >= 480)) {
+          stopHold();
+          return;
+        }
+        stepCustom(delta);
+      }, HOLD_REPEAT_MS);
+    }, HOLD_DELAY_MS);
+  };
+
+  const clickStep = (delta: number) => () => {
+    if (holdFiredRef.current) {
+      holdFiredRef.current = false;
+      return;
+    }
+    stepCustom(delta);
+  };
 
   const pickOff = () => {
     triggerHaptic("tap");
@@ -81,12 +146,19 @@ export default function SleepTimerSetting() {
     const parsed = Number(customDraft.trim());
     if (!Number.isFinite(parsed) || parsed < 1) return;
     pickMinutes(parsed);
-    setCustomDraft("");
   };
 
-  const activePreset = sleep.mode === "countdown" && (SLEEP_TIMER_PRESETS as readonly number[]).includes(sleep.durationMinutes)
-    ? sleep.durationMinutes
-    : null;
+  const toggleCustom = () => {
+    setShowCustom((prev) => {
+      const next = !prev;
+      if (next && !customDraft.trim()) {
+        setCustomDraft(String(isCustomActive ? sleep.durationMinutes : DEFAULT_CUSTOM_MINS));
+      }
+      return next;
+    });
+  };
+
+  const customCh = Math.max(1.25, (customDraft.length || 1) + 0.35);
 
   return (
     <div className="ios-settings-row flex-wrap sleep-timer-setting-row">
@@ -94,79 +166,103 @@ export default function SleepTimerSetting() {
       <div className="flex-1 min-w-[140px]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
           <span className="text-[14px] text-on">{tr("sleepTimer.title")}</span>
-          {sleep.mode !== "off" && (
-            <span className="sleep-timer-live-pill">
-              {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
-            </span>
+          {sleep.mode === "episode" && (
+            <span className="sleep-timer-live-pill">{tr("sleepTimer.afterEpisodeShort")}</span>
           )}
         </div>
         <div className="text-[12px] text-mut">{describeSleepTimerStatus(sleep)}</div>
       </div>
       {sleep.mode === "countdown" && (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={handleExtend}
-          className={isMobile ? "min-h-11 px-3 text-[12px] font-semibold shrink-0" : "min-h-8 px-2.5 text-[12px] font-semibold shrink-0"}
-        >
-          {tr("sleepTimer.extend15")}
-        </Button>
-      )}
-      <div className="basis-full pt-1 flex flex-wrap items-center gap-1.5" role="group" aria-label={tr("sleepTimer.title")}>
-        <Button
-          type="button"
-          aria-pressed={sleep.mode === "off"}
-          onClick={pickOff}
-          className={`ios-filter-pill ${isMobile ? "is-toolbar-action" : "!min-h-8 !px-3 !py-1 !text-[12.5px]"}`}
-        >
-          {tr("common.off")}
-        </Button>
-        <Button
-          type="button"
-          aria-pressed={sleep.mode === "episode"}
-          onClick={pickEpisode}
-          className={`ios-filter-pill ${isMobile ? "is-toolbar-action" : "!min-h-8 !px-3 !py-1 !text-[12.5px]"}`}
-        >
-          {tr("sleepTimer.afterEpisode")}
-        </Button>
-        {SLEEP_TIMER_PRESETS.map((mins) => (
-          <Button
-            key={mins}
-            type="button"
-            aria-pressed={activePreset === mins}
-            onClick={() => pickMinutes(mins)}
-            className={`ios-filter-pill ${isMobile ? "is-toolbar-action" : "!min-h-8 !px-3 !py-1 !text-[12.5px]"}`}
-          >
-            {tr("sleepTimer.minutes", mins)}
+        <div className="sleep-timer-live-group">
+          <span className="sleep-timer-live-time">{formatSleepRemaining(sleep.remainingMs)}</span>
+          <Button type="button" onClick={handleExtend} className="sleep-timer-extend-btn">
+            {tr("sleepTimer.extend15")}
           </Button>
-        ))}
-        <Button
-          type="button"
-          aria-pressed={showCustom || (sleep.mode === "countdown" && activePreset === null)}
-          onClick={() => setShowCustom((prev) => !prev)}
-          className={`ios-filter-pill ${isMobile ? "is-toolbar-action" : "!min-h-8 !px-3 !py-1 !text-[12.5px]"}`}
-        >
-          {tr("sleepTimer.custom")}
-        </Button>
+        </div>
+      )}
+      <div className="basis-full pt-1 min-w-0">
+        <div className="sleep-timer-track scroll-x" data-tab-swipe-ignore="true" role="group" aria-label={tr("sleepTimer.title")}>
+          <div className="sleep-timer-track-items">
+            <Button type="button" aria-pressed={!showCustom && sleep.mode === "off"} onClick={pickOff} className="sleep-timer-track-btn">
+              {tr("common.off")}
+            </Button>
+            <Button type="button" aria-pressed={!showCustom && sleep.mode === "episode"} onClick={pickEpisode} className="sleep-timer-track-btn">
+              {tr("sleepTimer.afterEpisode")}
+            </Button>
+            {SLEEP_TIMER_PRESETS.map((mins) => (
+              <Button key={mins} type="button" aria-pressed={!showCustom && activePreset === mins} onClick={() => pickMinutes(mins)} className="sleep-timer-track-btn">
+                {tr("sleepTimer.minutesShort", mins)}
+              </Button>
+            ))}
+            <Button type="button" aria-pressed={showCustom || isCustomActive} onClick={toggleCustom} className="sleep-timer-track-btn">
+              {tr("sleepTimer.custom")}
+            </Button>
+          </div>
+        </div>
       </div>
       {showCustom && (
-        <div className="basis-full flex items-center gap-2 pt-1 sleep-timer-custom-row">
-          <Input
-            type="text"
-            inputMode="numeric"
-            value={customDraft}
-            placeholder={tr("sleepTimer.customPlaceholder")}
-            aria-label={tr("sleepTimer.custom")}
-            onChange={(e) => setCustomDraft(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
-            onKeyDown={(e) => { if (e.key === "Enter") commitCustom(); }}
-            className="flex-1 min-w-0 max-w-[160px]"
-          />
+        <div className="basis-full flex flex-wrap items-center gap-2 pt-1 sleep-timer-custom-row">
+          <div className="ios-skip-seconds-editor sleep-timer-custom-stepper">
+            <Button
+              type="button"
+              aria-label={tr("sleepTimer.decreaseBy5")}
+              disabled={parsedCustom <= 1}
+              onPointerDown={beginHold(-5)}
+              onPointerUp={stopHold}
+              onPointerLeave={stopHold}
+              onPointerCancel={stopHold}
+              onClick={clickStep(-5)}
+              className="ios-skip-seconds-step"
+            >
+              {"\u22125"}
+            </Button>
+            <label className="ios-skip-seconds-entry">
+              <Input
+                type="text"
+                inputMode="numeric"
+                value={customDraft}
+                aria-label={tr("sleepTimer.custom")}
+                style={{ width: `${customCh}ch` }}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setCustomDraft(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
+                onBlur={() => {
+                  const trimmed = customDraft.trim();
+                  setCustomDraft(String(trimmed ? clampSleepMinutes(Number(trimmed)) : DEFAULT_CUSTOM_MINS));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    commitCustom();
+                  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const delta = (e.shiftKey ? 1 : 5) * (e.key === "ArrowUp" ? 1 : -1);
+                    stepCustom(delta);
+                    requestAnimationFrame(() => e.currentTarget.select());
+                  }
+                }}
+                className="skip-secs-input"
+              />
+              <span className="ios-skip-seconds-unit" aria-hidden="true">{tr("sleepTimer.unitMin")}</span>
+            </label>
+            <Button
+              type="button"
+              aria-label={tr("sleepTimer.increaseBy5")}
+              disabled={parsedCustom >= 480}
+              onPointerDown={beginHold(5)}
+              onPointerUp={stopHold}
+              onPointerLeave={stopHold}
+              onPointerCancel={stopHold}
+              onClick={clickStep(5)}
+              className="ios-skip-seconds-step"
+            >
+              +5
+            </Button>
+          </div>
           <Button
             type="button"
             variant="primary"
             disabled={!customDraft.trim() || Number(customDraft.trim()) < 1}
             onClick={commitCustom}
-            className={isMobile ? "min-h-11 px-4 text-[13px] font-semibold" : "min-h-9 px-3.5 text-[13px] font-semibold"}
+            className={isMobile ? "min-h-[52px] px-5 text-[13.5px] font-semibold" : "min-h-[36px] h-[36px] px-4 text-[13px] font-semibold"}
           >
             {tr("sleepTimer.apply")}
           </Button>

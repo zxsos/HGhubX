@@ -315,23 +315,24 @@ export function PlaybackSettingsPanel({
               <div className="flex items-center justify-between gap-2 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="playback-setting-title text-[14px] text-on">{tr("sleepTimer.title")}</span>
-                  {sleep.mode !== "off" && (
-                    <span className="sleep-timer-live-pill">
-                      {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
-                    </span>
+                  {sleep.mode === "episode" && (
+                    <span className="sleep-timer-live-pill">{tr("sleepTimer.afterEpisodeShort")}</span>
                   )}
                 </div>
                 {sleep.mode === "countdown" && (
-                  <Button
-                    type="button"
-                    className="playback-sleep-extend pressable"
-                    onClick={() => {
-                      triggerHaptic("tap");
-                      extendSleepTimer(15);
-                    }}
-                  >
-                    {tr("sleepTimer.extend15")}
-                  </Button>
+                  <div className="sleep-timer-live-group">
+                    <span className="sleep-timer-live-time">{formatSleepRemaining(sleep.remainingMs)}</span>
+                    <Button
+                      type="button"
+                      className="sleep-timer-extend-btn pressable"
+                      onClick={() => {
+                        triggerHaptic("tap");
+                        extendSleepTimer(15);
+                      }}
+                    >
+                      {tr("sleepTimer.extend15")}
+                    </Button>
+                  </div>
                 )}
               </div>
             </div>
