@@ -49,3 +49,12 @@
 @media (prefers-reduced-motion:reduce) {
   .post-player .player-inline-controls { transition:none; }
 }
+
+/* —— 详情页画面手势层（与首页 Feed 一致：横滑调进度、长按倍速、双击快进退/暂停） —— */
+.post-player-gesture-layer {
+  position: absolute; inset: 0; z-index: 1;
+  touch-action: pan-y;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+.post-player .mobile-speed-hud { z-index: 47; }

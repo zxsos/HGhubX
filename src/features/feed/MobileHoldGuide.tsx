@@ -3,7 +3,7 @@ import { Button } from "../../shared/ui/ios/controls";
 import { GuideFrame } from "../../shared/ui/ios/overlays";
 import { IChevR, IPauseF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
-import { SIDE_ZONE_FRACTION, TAP_JUMP_SECS } from "./mobileHold";
+import { SIDE_ZONE_FRACTION, TAP_JUMP_SECS } from "../playback/mobileHold";
 import "../../styles/mobile-hold-guide.css";
 
 export default function MobileHoldGuide({ open, onClose, bottomInset }: {

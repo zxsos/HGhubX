@@ -5,9 +5,9 @@ import {
   clampGestureSeek, getGestureZone, getHoldPoint, initialHoldSpeedStep, moveSpeedHold, startSpeedHold,
   DOUBLE_TAP_MS, HOLD_DELAY_MS, HOLD_SPEED_STEPS, TAP_JUMP_SECS,
   type GestureZone, type HoldRect, type HoldRotation, type MobileGestureCue, type SpeedHold,
-} from "./mobileHold";
+} from "../playback/mobileHold";
 import { resolveFullscreenEpisodeSwipe } from "./fullscreenEpisodeSwipe";
-import { createScrubPreviewStore } from "./scrubPreviewStore";
+import { createScrubPreviewStore } from "../playback/scrubPreviewStore";
 import type { FeedPanel, PinchState } from "./useFeedViewport";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { tr } from "../../shared/i18n";

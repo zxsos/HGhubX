@@ -7,7 +7,7 @@ import { nextQuickRate } from "../playback/playbackRates";
 import { IBoltF, IMore, IPauseF, IPlayF, IVol, IVolMute } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { DuoSeatedDeckContext } from "./fsIdle";
-import { ScrubOrFallbackTime, type ScrubPreviewStore } from "./scrubPreviewStore";
+import { ScrubOrFallbackTime, type ScrubPreviewStore } from "../playback/scrubPreviewStore";
 
 export { DuoSeatedDeckContext };
 export type SeatedTab = "detail" | "episodes" | "comments" | "article";

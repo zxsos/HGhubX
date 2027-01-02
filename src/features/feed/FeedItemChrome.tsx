@@ -12,7 +12,7 @@ import {
   IHeart, IHeartF, IList, ILockF, IMore, IPlayF, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { CurrentVideoTags } from "./CurrentVideoTags";
-import { ScrubTimePill, type ScrubPreviewStore } from "./scrubPreviewStore";
+import { ScrubTimePill, type ScrubPreviewStore } from "../playback/scrubPreviewStore";
 import { useTagHint } from "./useTagHint";
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";

@@ -14,6 +14,9 @@ import { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
 import { useVideoFit } from "./videoFit";
 import { VideoFitButton } from "./VideoFitButton";
 import { nextQuickRate, stepPlaybackRate } from "./playbackRates";
+import { usePlayerGestures } from "./usePlayerGestures";
+import MobileGestureFeedback from "./MobileGestureFeedback";
+import type { ScrubPreviewStore } from "./scrubPreviewStore";
 import { isManualPipSupported, toggleUniversalPip } from "./pip";
 import { exitDesktopMiniPip, isDesktopMiniPipActive } from "../../shared/model/desktopMiniPip";
 import "../../styles/post-player.css";
@@ -59,6 +62,7 @@ type Props = {
 };
 
 const noopSubscribe = () => () => {};
+const nullPreview = () => null;
 const subscribeDocVisible = (listener: () => void) => {
   if (typeof document === "undefined") return () => {};
   document.addEventListener("visibilitychange", listener);
@@ -68,13 +72,14 @@ const getDocVisible = () => (typeof document === "undefined" ? true : !document.
 
 /** Isolated 4 Hz playback clock & seekbar subscriber so Player/VideoSurface never re-render on timeupdate. */
 function InlineSeekRow({
-  clock, duration, visible, enabled, resetKey, onInteraction, onSeek, onScrubbingChange,
+  clock, duration, visible, enabled, resetKey, previewStore, onInteraction, onSeek, onScrubbingChange,
 }: {
   clock: PlaybackClock;
   duration: number;
   visible: boolean;
   enabled: boolean;
   resetKey: string;
+  previewStore?: ScrubPreviewStore;
   onInteraction: (phase: string, input: string, target: number, pointerTarget?: number) => void;
   onSeek: (target: number, input: string) => void;
   onScrubbingChange: (scrubbing: boolean) => void;
@@ -82,8 +87,14 @@ function InlineSeekRow({
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
   const live = visible && docVisible;
   const clockTime = useSyncExternalStore(live ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
+  const previewPct = useSyncExternalStore(
+    previewStore ? previewStore.subscribe : noopSubscribe,
+    previewStore ? previewStore.getSnapshot : nullPreview,
+    previewStore ? previewStore.getSnapshot : nullPreview,
+  );
   const seek = useSeekInput({ time: clockTime, duration, enabled, resetKey, onInteraction, onSeek });
-  const pct = duration > 0 ? (seek.time / duration) * 100 : 0;
+  const shownTime = previewPct !== null ? previewPct * duration : seek.time;
+  const pct = duration > 0 ? (shownTime / duration) * 100 : 0;
 
   useEffect(() => {
     onScrubbingChange(seek.scrubbing);
@@ -99,9 +110,10 @@ function InlineSeekRow({
           </span>
         )}
         <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps}
+          value={Math.max(0, Math.min(shownTime, duration || 0))}
           className="hg-range" style={{ ...seek.inputProps.style, "--fill": `${pct}%` } as React.CSSProperties} />
       </div>
-      <span className="post-player-time">{fmtTime(seek.time)} / {fmtTime(duration)}</span>
+      <span className="post-player-time">{fmtTime(shownTime)} / {fmtTime(duration)}</span>
     </div>
   );
 }
@@ -167,6 +179,21 @@ export default function Player({
   }, [onRateChange]);
   const [errMsg, setErrMsg] = useState<string>("");
   const [controlsLocked, setControlsLocked] = useState(false);
+
+  const handleSurfaceTap = () => {
+    if (isMobile && controls && playing) {
+      setControlsHidden((hidden) => !hidden);
+      return;
+    }
+    surfaceRef.current?.toggle();
+  };
+  const revealControls = useCallback(() => setControlsHidden(false), []);
+  const gestureEnabled = isMobile && controls && active && !controlsLocked && !errMsg && !scrubbing && !showWaiting;
+  const gestures = usePlayerGestures({
+    videoRef: surfaceRef, playbackClock, active, enabled: gestureEnabled, rate, src, duration,
+    onSingleTap: handleSurfaceTap, onReveal: revealControls,
+  });
+  const effRate = gestures.effRate;
   useEffect(() => {
     if (!playing || waiting || errMsg || !active || controlsLocked) setControlsHidden(false);
   }, [playing, waiting, errMsg, active, controlsLocked]);
@@ -202,7 +229,7 @@ export default function Player({
     playing,
     muted,
     duration,
-    playbackRate: rate,
+    playbackRate: effRate,
     canPrev: mediaMeta?.canPrev,
     canNext: mediaMeta?.canNext,
     onPlay: () => surfaceRef.current?.play("media_session"),
@@ -222,7 +249,8 @@ export default function Player({
   };
 
   const cycleRate = () => {
-    applyRate(nextQuickRate(rate));
+    gestures.unlockSpeed();
+    applyRate(nextQuickRate(effRate));
   };
 
   useEffect(() => {
@@ -237,8 +265,8 @@ export default function Player({
     return () => window.removeEventListener("hg:mini-pip-toggle-mute", onMiniMute);
   }, [active, onToggleMute]);
 
-  const shortcutState = useRef({ rate, applyRate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported });
-  shortcutState.current = { rate, applyRate, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported };
+  const shortcutState = useRef({ rate: effRate, applyRate, unlockSpeed: gestures.unlockSpeed, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported });
+  shortcutState.current = { rate: effRate, applyRate, unlockSpeed: gestures.unlockSpeed, duration, onToggleMute, toggleFull: handleToggleFull, togglePip: handleTogglePip, pipSupported };
   useEffect(() => {
     if (!active || controlsLocked) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -250,7 +278,7 @@ export default function Player({
         || target.isContentEditable || target.closest('[contenteditable=""], [contenteditable="true"], [role="dialog"], [role="menu"]'))) {
         return;
       }
-      const { rate: curRate, applyRate: updateRate, duration: curDur, onToggleMute: muteCb, toggleFull: fullCb, togglePip: pipCb, pipSupported: canPip } = shortcutState.current;
+      const { rate: curRate, applyRate: updateRate, unlockSpeed, duration: curDur, onToggleMute: muteCb, toggleFull: fullCb, togglePip: pipCb, pipSupported: canPip } = shortcutState.current;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         if (target?.closest?.('[role="slider"]')) return;
         e.preventDefault();
@@ -272,6 +300,7 @@ export default function Player({
       }
       if (e.key === "[" || e.key === "]") {
         e.preventDefault();
+        unlockSpeed();
         updateRate(stepPlaybackRate(curRate, e.key === "]" ? 1 : -1));
         return;
       }
@@ -310,7 +339,7 @@ export default function Player({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, controlsLocked, wrapRef, playbackClock]);
 
-  const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !scrubbing && !controlsLocked;
+  const hideInlineControls = isMobile && controls && controlsHidden && playing && !waiting && !errMsg && !scrubbing && !gestures.scrubbing && !controlsLocked;
   const fineHover = !isMobile && typeof window !== "undefined" && typeof window.matchMedia === "function"
     && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
   const inlineSeekVisible = active && !controlsLocked && (isMobile
@@ -331,7 +360,7 @@ export default function Player({
   return (
     <div ref={slotRef} className={`post-player-slot ${className}`}>
       {createPortal(<div ref={wrapRef} className="post-player relative bg-black overflow-hidden"
-        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}
+        data-playing={playing} data-fullscreen={full} data-fullscreen-fallback={fallback} data-scrubbing={scrubbing || gestures.scrubbing || undefined} data-controls-hidden={hideInlineControls || undefined}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         onFocus={() => setFocusWithin(true)}
@@ -351,7 +380,7 @@ export default function Player({
             fadeIn={false}
             muted={muted}
             volume={volume}
-            rate={rate}
+            rate={effRate}
             loop={loop}
             ambientGlow={ambientGlow}
             pictureEnhancement={pictureEnhancement}
@@ -370,6 +399,16 @@ export default function Player({
             onError={(m) => { setErrMsg(m); leaveWaiting(); setPlaying(false); }}
           />
 
+          {isMobile && controls && active && !controlsLocked && (
+            <div
+              ref={gestures.layerRef}
+              data-post-gesture-layer=""
+              aria-hidden="true"
+              className="post-player-gesture-layer"
+              {...gestures.gestureProps}
+            />
+          )}
+
           {errMsg && (
             <div role="alert" className="absolute left-2 top-2 right-2 z-30 max-w-[min(360px,calc(100%-16px))] rounded-xl bg-black/88 px-3 py-2 text-[12px] leading-snug text-red-300 border border-white/15">
               <div className="flex flex-wrap items-center gap-2">
@@ -386,13 +425,13 @@ export default function Player({
             </div>
           )}
 
-          {!playing && !waiting && !errMsg && !controlsLocked && (
-            <Button onClick={toggle} aria-label={tr("settings.group.playback")}
-              className="absolute inset-0 flex items-center justify-center">
-              <span className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center elev-2 pressable">
+          {!playing && !waiting && !errMsg && !controlsLocked && !gestures.scrubbing && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+              <Button onClick={toggle} aria-label={tr("settings.group.playback")}
+                className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center elev-2 pressable pointer-events-auto">
                 <IPlayF size={26} className="text-white ml-0.5" />
-              </span>
-            </Button>
+              </Button>
+            </div>
           )}
 
           {controls && !controlsLocked && (
@@ -404,6 +443,7 @@ export default function Player({
                 visible={inlineSeekVisible}
                 enabled={active && !controlsLocked}
                 resetKey={src}
+                previewStore={gestures.scrubPreview}
                 onInteraction={handleSeekInteraction}
                 onSeek={handleSeekCommit}
                 onScrubbingChange={setScrubbing}
@@ -419,7 +459,7 @@ export default function Player({
                   <ILockF size={16} />
                 </Button>
                 <TrackMenu key={src} video={surfaceRef} />
-                <Button onClick={cycleRate} aria-label={tr("player.playbackSpeedX", rate)} className="text-[12px] font-bold text-white/85 pressable tabular-nums">{rate}x</Button>
+                <Button onClick={cycleRate} aria-label={tr("player.playbackSpeedX", effRate)} className="text-[12px] font-bold text-white/85 pressable tabular-nums">{effRate}x</Button>
                 <VideoFitButton inline fit={videoFit} onChange={setVideoFit} />
                 {pipSupported && (
                   <Button onClick={handleTogglePip} aria-label={tr("player.pip")} title={tr("player.pip")} className="pressable">
@@ -433,6 +473,7 @@ export default function Player({
             </div>
           )}
         </div>
+        {!controlsLocked && active && <MobileGestureFeedback cue={gestures.cue} lockedRate={gestures.lockedRate} onUnlock={gestures.unlockSpeed} />}
         {controlsLocked && <PlaybackLock active={active} immersive={full} onUnlock={() => setControlsLocked(false)} />}
       </div>, host)}
     </div>

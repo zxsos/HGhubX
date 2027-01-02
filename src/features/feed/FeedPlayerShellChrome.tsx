@@ -34,9 +34,9 @@ import { TrackMenu } from "../playback/TrackMenu";
 import { PlaybackSettingsPanel } from "./PlaybackSettingsPanel";
 import { PanelSwipeArea } from "./PanelSwipeArea";
 import { DuoSeatedDeck, type SeatedTab } from "./DuoSeatedDeck";
-import { ScrubTimePill, type ScrubPreviewStore } from "./scrubPreviewStore";
-import type { MobileGestureCue } from "./mobileHold";
-import MobileGestureFeedback from "./MobileGestureFeedback";
+import { ScrubTimePill, type ScrubPreviewStore } from "../playback/scrubPreviewStore";
+import type { MobileGestureCue } from "../playback/mobileHold";
+import MobileGestureFeedback from "../playback/MobileGestureFeedback";
 import {
   IBack, IBoltF, IClose, ICompress, IDanmaku, IGlobe, IList, ILockF, IMore, INext, IPauseF, IPip, IPlayF, ISearch, IVol, IVolMute,
 } from "../../shared/ui/icons";

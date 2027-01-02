@@ -16,7 +16,7 @@ Feed 负责列表播放页的条目位置、详情/帖子读取、标签门、�
   视口/手势/动作与界面覆盖层分别位于同目录的
   [`useFeedViewport.ts`](../../src/features/feed/useFeedViewport.ts)、
   [`useFeedTouchGestures.ts`](../../src/features/feed/useFeedTouchGestures.ts)、
-  [`scrubPreviewStore.tsx`](../../src/features/feed/scrubPreviewStore.tsx)、
+  [`scrubPreviewStore.tsx`](../../src/features/playback/scrubPreviewStore.tsx)、
   [`feedCache.ts`](../../src/features/feed/feedCache.ts)、
   [`useFeedActions.ts`](../../src/features/feed/useFeedActions.ts)、
   [`useFeedKeyboard.ts`](../../src/features/feed/useFeedKeyboard.ts)、
